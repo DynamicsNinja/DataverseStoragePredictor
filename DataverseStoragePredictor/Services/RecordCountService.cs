@@ -1,87 +1,67 @@
 using Microsoft.Crm.Sdk.Messages;
 using Microsoft.Xrm.Sdk;
-using Microsoft.Xrm.Sdk.Messages;
-using Microsoft.Xrm.Sdk.Metadata;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 
 namespace DataverseStoragePredictor.Services
 {
     public class RecordCountService
     {
-        private const int BatchSize = 100;
+        private const int MaxParallelism = 8;
 
         /// <summary>
-        /// Returns record counts keyed by the original resourceId (lowercased). The licensing API
-        /// reports physical table names (e.g. "AnnotationBase", "span_invoiceBase"), so each id is
-        /// resolved to an entity logical name before counting.
+        /// Returns record counts keyed by the original resourceId (lowercased). Each table is
+        /// counted with its own request so a failure on one (e.g. a missing privilege or a
+        /// non-countable physical table) never blocks the others. The licensing API reports
+        /// physical table names, so each id is tried as-is and with a trailing "Base" stripped
+        /// (AnnotationBase -> annotation).
         /// </summary>
         public Dictionary<string, long> GetRecordCounts(IOrganizationService service, IEnumerable<string> resourceIds)
         {
-            var metadataRequest = new RetrieveAllEntitiesRequest
-            {
-                EntityFilters = EntityFilters.Entity,
-                RetrieveAsIfPublished = false
-            };
-            var metadataResponse = (RetrieveAllEntitiesResponse)service.Execute(metadataRequest);
-            var validNames = new HashSet<string>(
-                metadataResponse.EntityMetadata.Select(m => m.LogicalName),
-                StringComparer.OrdinalIgnoreCase);
+            var distinct = resourceIds
+                .Where(r => !string.IsNullOrEmpty(r))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
 
-            // resourceId (lowercased) -> entity logical name
-            var resourceToLogical = new Dictionary<string, string>();
-            foreach (var resourceId in resourceIds)
-            {
-                if (string.IsNullOrEmpty(resourceId)) continue;
-                var key = resourceId.ToLowerInvariant();
-                if (resourceToLogical.ContainsKey(key)) continue;
-                var logical = ResolveLogicalName(resourceId, validNames);
-                if (logical != null) resourceToLogical[key] = logical;
-            }
+            var result = new ConcurrentDictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            var options = new ParallelOptions { MaxDegreeOfParallelism = MaxParallelism };
 
-            var logicals = resourceToLogical.Values.Distinct().ToList();
-
-            var countByLogical = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < logicals.Count; i += BatchSize)
+            Parallel.ForEach(distinct, options, resourceId =>
             {
-                var batch = logicals.Skip(i).Take(BatchSize).ToArray();
-                var request = new RetrieveTotalRecordCountRequest { EntityNames = batch };
-                var response = (RetrieveTotalRecordCountResponse)service.Execute(request);
-                foreach (var kvp in response.EntityRecordCountCollection)
+                foreach (var candidate in CandidateNames(resourceId))
                 {
-                    countByLogical[kvp.Key] = kvp.Value;
+                    try
+                    {
+                        var request = new RetrieveTotalRecordCountRequest { EntityNames = new[] { candidate } };
+                        var response = (RetrieveTotalRecordCountResponse)service.Execute(request);
+                        var collection = response.EntityRecordCountCollection;
+                        if (collection != null && collection.ContainsKey(candidate))
+                        {
+                            result[resourceId.ToLowerInvariant()] = collection[candidate];
+                            break;
+                        }
+                    }
+                    catch
+                    {
+                        // Unknown/uncountable entity or missing privilege for this one table:
+                        // try the next candidate name, otherwise leave this table's count blank.
+                    }
                 }
-            }
+            });
 
-            var counts = new Dictionary<string, long>();
-            foreach (var pair in resourceToLogical)
-            {
-                long value;
-                if (countByLogical.TryGetValue(pair.Value, out value))
-                {
-                    counts[pair.Key] = value;
-                }
-            }
-            return counts;
+            return new Dictionary<string, long>(result, StringComparer.OrdinalIgnoreCase);
         }
 
-        private static string ResolveLogicalName(string resourceId, HashSet<string> validNames)
+        private static IEnumerable<string> CandidateNames(string resourceId)
         {
-            if (validNames.Contains(resourceId))
-            {
-                return resourceId.ToLowerInvariant();
-            }
-            // Physical base tables carry a trailing "Base" (AnnotationBase -> annotation).
+            yield return resourceId.ToLowerInvariant();
             if (resourceId.EndsWith("Base", StringComparison.Ordinal) && resourceId.Length > 4)
             {
-                var stripped = resourceId.Substring(0, resourceId.Length - 4);
-                if (validNames.Contains(stripped))
-                {
-                    return stripped.ToLowerInvariant();
-                }
+                yield return resourceId.Substring(0, resourceId.Length - 4).ToLowerInvariant();
             }
-            return null;
         }
     }
 }
