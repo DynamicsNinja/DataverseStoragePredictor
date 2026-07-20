@@ -243,7 +243,9 @@
     <Compile Include="Models\TableStorageRow.cs" />
     <Compile Include="Services\LicensingApiClient.cs" />
     <Compile Include="Services\RecordCountService.cs" />
-    <Compile Include="Services\TokenCaptureForm.cs" />
+    <Compile Include="Services\TokenCaptureForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="MyPlugin.cs" />
     <Compile Include="MyPluginControl.cs">
       <SubType>UserControl</SubType>

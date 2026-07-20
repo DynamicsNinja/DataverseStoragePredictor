@@ -20,6 +20,7 @@ namespace DataverseStoragePredictor
         private readonly LicensingApiClient _licensingClient = new LicensingApiClient();
         private readonly RecordCountService _recordCountService = new RecordCountService();
         private List<TableStorageRow> _rows = new List<TableStorageRow>();
+        private string _countWarning;
 
         private const int ColTable = 0;
         private const int ColRecords = 1;
@@ -113,8 +114,19 @@ namespace DataverseStoragePredictor
                     var resources = _licensingClient.GetDatabaseResources(token, tenantId, environmentId);
 
                     worker.ReportProgress(50, "Counting records...");
-                    var counts = _recordCountService.GetRecordCounts(
-                        Service, resources.Select(r => r.ResourceId));
+                    _countWarning = null;
+                    Dictionary<string, long> counts;
+                    try
+                    {
+                        counts = _recordCountService.GetRecordCounts(
+                            Service, resources.Select(r => r.ResourceId));
+                    }
+                    catch (Exception countEx)
+                    {
+                        counts = new Dictionary<string, long>();
+                        _countWarning = countEx.Message;
+                        LogError("Record count retrieval failed: " + countEx);
+                    }
 
                     var rows = new List<TableStorageRow>();
                     foreach (var resource in resources)
@@ -152,6 +164,16 @@ namespace DataverseStoragePredictor
                     }
                     _rows = (List<TableStorageRow>)args.Result;
                     RenderRows();
+
+                    if (!string.IsNullOrEmpty(_countWarning))
+                    {
+                        MessageBox.Show(
+                            "Storage data loaded, but record counts could not be read from Dataverse:\n\n" +
+                            _countWarning +
+                            "\n\nThis usually means the connected identity lacks a required privilege. " +
+                            "Reconnect as a user with full read privileges to populate the Records column.",
+                            "Record counts unavailable", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
                 }
             });
         }
