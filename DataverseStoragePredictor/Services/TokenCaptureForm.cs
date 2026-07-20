@@ -17,8 +17,12 @@ namespace DataverseStoragePredictor.Services
         private const string StartUrl = "https://admin.powerplatform.microsoft.com/resources/capacity";
         private const string LicensingFilter = "https://licensing.powerplatform.microsoft.com/*";
 
+        private const int SilentTimeoutMs = 12000;
+
         private readonly WebView2 _web;
         private readonly Label _status;
+        private Timer _revealTimer;
+        private bool _revealed;
 
         public string CapturedToken { get; private set; }
 
@@ -28,6 +32,11 @@ namespace DataverseStoragePredictor.Services
             Width = 1100;
             Height = 820;
             StartPosition = FormStartPosition.CenterParent;
+
+            // Start hidden: attempt a silent capture using the persisted session, and only
+            // become visible if an interactive sign-in is actually required.
+            Opacity = 0;
+            ShowInTaskbar = false;
 
             var top = new Panel { Dock = DockStyle.Top, Height = 60 };
             _status = new Label
@@ -67,12 +76,48 @@ namespace DataverseStoragePredictor.Services
                     LicensingFilter, CoreWebView2WebResourceContext.All);
                 _web.CoreWebView2.WebResourceRequested += OnWebResourceRequested;
 
+                // If the site bounces to a Microsoft login page, an interactive sign-in is needed:
+                // show the window. Otherwise stay hidden and capture silently.
+                _web.CoreWebView2.NavigationStarting += (s, ev) =>
+                {
+                    try
+                    {
+                        var host = new Uri(ev.Uri).Host;
+                        if (host.IndexOf("login.microsoft", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            host.IndexOf("login.microsoftonline", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            host.IndexOf("login.live", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            Reveal("Sign in to continue. This window closes automatically once the token is captured.");
+                        }
+                    }
+                    catch { }
+                };
+
                 _web.CoreWebView2.Navigate(StartUrl);
+
+                // Safety net: if nothing captured and no login shown within the timeout, reveal.
+                _revealTimer = new Timer { Interval = SilentTimeoutMs };
+                _revealTimer.Tick += (s, ev) =>
+                    Reveal("Open your environment's Capacity / Storage page. " +
+                           "This window closes automatically once the token is captured.");
+                _revealTimer.Start();
             }
             catch (Exception ex)
             {
-                _status.Text = "Browser could not start: " + ex.Message + "   Close and try again.";
+                Reveal("Browser could not start: " + ex.Message + "   Close and try again.");
             }
+        }
+
+        private void Reveal(string message)
+        {
+            if (_status != null) _status.Text = message;
+            if (_revealed) return;
+            _revealed = true;
+            if (_revealTimer != null) { _revealTimer.Stop(); _revealTimer.Dispose(); _revealTimer = null; }
+            ShowInTaskbar = true;
+            Opacity = 1;
+            BringToFront();
+            Activate();
         }
 
         private void OnWebResourceRequested(object sender, CoreWebView2WebResourceRequestedEventArgs e)
@@ -104,9 +149,10 @@ namespace DataverseStoragePredictor.Services
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing && _web != null)
+            if (disposing)
             {
-                _web.Dispose();
+                if (_revealTimer != null) { _revealTimer.Dispose(); _revealTimer = null; }
+                if (_web != null) _web.Dispose();
             }
             base.Dispose(disposing);
         }

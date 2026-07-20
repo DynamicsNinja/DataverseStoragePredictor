@@ -246,6 +246,7 @@
     <Compile Include="Services\TokenCaptureForm.cs">
       <SubType>Form</SubType>
     </Compile>
+    <Compile Include="Services\TokenStore.cs" />
     <Compile Include="MyPlugin.cs" />
     <Compile Include="MyPluginControl.cs">
       <SubType>UserControl</SubType>

@@ -19,7 +19,7 @@ namespace DataverseStoragePredictor
     public partial class MyPluginControl : PluginControlBase
     {
         private Settings mySettings;
-        private string _licensingToken;
+        private readonly TokenStore _tokenStore = new TokenStore();
         private readonly LicensingApiClient _licensingClient = new LicensingApiClient();
         private readonly RecordCountService _recordCountService = new RecordCountService();
         private List<TableStorageRow> _rows = new List<TableStorageRow>();
@@ -263,7 +263,8 @@ namespace DataverseStoragePredictor
             var tenantId = detail.TenantId;
             var environmentId = detail.EnvironmentId;
 
-            if (string.IsNullOrEmpty(_licensingToken))
+            var token = _tokenStore.GetValidToken();
+            if (string.IsNullOrEmpty(token))
             {
                 using (var capture = new TokenCaptureForm())
                 {
@@ -271,10 +272,10 @@ namespace DataverseStoragePredictor
                     {
                         return;
                     }
-                    _licensingToken = capture.CapturedToken;
+                    token = capture.CapturedToken;
+                    _tokenStore.Save(token);
                 }
             }
-            var token = _licensingToken;
 
             WorkAsync(new WorkAsyncInfo
             {
@@ -340,7 +341,7 @@ namespace DataverseStoragePredictor
                         if (args.Error is UnauthorizedAccessException ||
                             args.Error.InnerException is UnauthorizedAccessException)
                         {
-                            _licensingToken = null;
+                            _tokenStore.Clear();
                             MessageBox.Show(
                                 args.Error.Message + "\n\nClick Load Data again to sign in and get a fresh token.",
                                 "Token rejected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
