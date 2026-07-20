@@ -1,54 +1,68 @@
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 using System;
-using System.Drawing;
 using System.IO;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace DataverseStoragePredictor.Services
 {
     /// <summary>
-    /// Hosts a WebView2 pointed at the Power Platform admin center. The only app the
-    /// licensing API accepts (065d9450-...) can authenticate only from that web origin,
-    /// so instead of acquiring a token ourselves we sniff the Authorization header the
-    /// PPAC SPA sends to licensing.powerplatform.microsoft.com and reuse that bearer token.
+    /// Hosts a WebView2 pointed at the per-environment Dataverse consumption page. The only app the
+    /// licensing API accepts (065d9450-...) authenticates only from that web origin, so we obtain the
+    /// bearer token two ways: (1) sniff the Authorization header the page sends to the licensing API,
+    /// and (2) read the cached access token straight from PPAC's MSAL store in the page. The window is
+    /// visible so the user can complete a sign-in if the persisted session isn't enough; it closes
+    /// automatically the moment a token is captured.
     /// </summary>
     public class TokenCaptureForm : Form
     {
-        // Per-environment Dataverse consumption page; loading it fires the licensing "resources" call.
         private const string EnvViewUrlFormat =
             "https://admin.powerplatform.microsoft.com/billing/licenses/Dataverse/environmentview/{0}";
         private const string LicensingFilter = "https://licensing.powerplatform.microsoft.com/*";
 
-        private const int SilentTimeoutMs = 12000;
+        // Reads PPAC's MSAL cache for a licensing access token and returns its JWT (or empty string).
+        private const string ScanJs = @"
+(function(){
+  function find(store){
+    try{
+      if(!store) return '';
+      for(var i=0;i<store.length;i++){
+        var v=store.getItem(store.key(i));
+        if(!v || v.indexOf('licensing.powerplatform.microsoft.com')<0) continue;
+        try{
+          var o=JSON.parse(v);
+          if(o && o.secret && String(o.credentialType).toLowerCase()==='accesstoken') return o.secret;
+        }catch(e){}
+      }
+    }catch(e){}
+    return '';
+  }
+  return find(window.localStorage) || find(window.sessionStorage) || '';
+})();";
 
         private readonly string _startUrl;
         private readonly WebView2 _web;
         private readonly Label _status;
-        private Timer _revealTimer;
-        private bool _revealed;
+        private Timer _scanTimer;
 
         public string CapturedToken { get; private set; }
 
         public TokenCaptureForm(string environmentId)
         {
             _startUrl = string.Format(EnvViewUrlFormat, environmentId);
-            Text = "Sign in to Power Platform admin center";
+
+            Text = "Power Platform sign-in";
             Width = 1100;
             Height = 820;
+            StartPosition = FormStartPosition.CenterScreen;
 
-            // Start off-screen (not transparent) so WebView2 still renders and can capture the
-            // token silently from the persisted session; only move on-screen if a login is needed.
-            StartPosition = FormStartPosition.Manual;
-            Location = new Point(-32000, -32000);
-            ShowInTaskbar = false;
-
-            var top = new Panel { Dock = DockStyle.Top, Height = 60 };
+            var top = new Panel { Dock = DockStyle.Top, Height = 48 };
             _status = new Label
             {
                 Dock = DockStyle.Fill,
                 Padding = new Padding(10),
-                Text = "Sign in, then open your environment's Capacity / Storage page. " +
+                Text = "Loading your environment's storage… If a sign-in page appears, please complete it. " +
                        "This window closes automatically once the storage token is captured."
             };
             top.Controls.Add(_status);
@@ -69,7 +83,7 @@ namespace DataverseStoragePredictor.Services
                     "DataverseStoragePredictor", "WebView2");
 
                 // Reuse the Windows/Entra account already signed in on this device (device SSO via PRT),
-                // and persist cookies in the user-data folder, so the user isn't prompted every time.
+                // and persist cookies so a fresh sign-in isn't needed every time.
                 var options = new CoreWebView2EnvironmentOptions
                 {
                     AllowSingleSignOnUsingOSPrimaryAccount = true
@@ -80,51 +94,37 @@ namespace DataverseStoragePredictor.Services
                 _web.CoreWebView2.AddWebResourceRequestedFilter(
                     LicensingFilter, CoreWebView2WebResourceContext.All);
                 _web.CoreWebView2.WebResourceRequested += OnWebResourceRequested;
-
-                // If the site bounces to a Microsoft login page, an interactive sign-in is needed:
-                // show the window. Otherwise stay hidden and capture silently.
-                _web.CoreWebView2.NavigationStarting += (s, ev) =>
-                {
-                    try
-                    {
-                        var host = new Uri(ev.Uri).Host;
-                        if (host.IndexOf("login.microsoft", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            host.IndexOf("login.microsoftonline", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            host.IndexOf("login.live", StringComparison.OrdinalIgnoreCase) >= 0)
-                        {
-                            Reveal("Sign in to continue. This window closes automatically once the token is captured.");
-                        }
-                    }
-                    catch { }
-                };
+                _web.CoreWebView2.NavigationCompleted += (s, ev) => StartScan();
 
                 _web.CoreWebView2.Navigate(_startUrl);
-
-                // Safety net: if nothing captured and no login shown within the timeout, reveal.
-                _revealTimer = new Timer { Interval = SilentTimeoutMs };
-                _revealTimer.Tick += (s, ev) =>
-                    Reveal("Open your environment's Capacity / Storage page. " +
-                           "This window closes automatically once the token is captured.");
-                _revealTimer.Start();
             }
             catch (Exception ex)
             {
-                Reveal("Browser could not start: " + ex.Message + "   Close and try again.");
+                _status.Text = "Browser could not start: " + ex.Message + "   Close and try again.";
             }
         }
 
-        private void Reveal(string message)
+        private void StartScan()
         {
-            if (_status != null) _status.Text = message;
-            if (_revealed) return;
-            _revealed = true;
-            if (_revealTimer != null) { _revealTimer.Stop(); _revealTimer.Dispose(); _revealTimer = null; }
+            if (_scanTimer != null) return;
+            _scanTimer = new Timer { Interval = 1500 };
+            _scanTimer.Tick += async (s, e) => await ScanOnce();
+            _scanTimer.Start();
+        }
 
-            var area = Screen.PrimaryScreen.WorkingArea;
-            Location = new Point(area.X + (area.Width - Width) / 2, area.Y + (area.Height - Height) / 2);
-            ShowInTaskbar = true;
-            BringToFront();
-            Activate();
+        private async Task ScanOnce()
+        {
+            if (CapturedToken != null || _web.CoreWebView2 == null) return;
+            try
+            {
+                var raw = await _web.CoreWebView2.ExecuteScriptAsync(ScanJs);
+                var token = Unwrap(raw);
+                if (IsJwt(token)) Capture(token);
+            }
+            catch
+            {
+                // Page not ready or storage inaccessible: try again on the next tick.
+            }
         }
 
         private void OnWebResourceRequested(object sender, CoreWebView2WebResourceRequestedEventArgs e)
@@ -140,13 +140,8 @@ namespace DataverseStoragePredictor.Services
                 {
                     auth = auth.Substring(7);
                 }
-                CapturedToken = auth.Trim();
-
-                BeginInvoke((Action)(() =>
-                {
-                    DialogResult = DialogResult.OK;
-                    Close();
-                }));
+                var token = auth.Trim();
+                if (IsJwt(token)) Capture(token);
             }
             catch
             {
@@ -154,11 +149,38 @@ namespace DataverseStoragePredictor.Services
             }
         }
 
+        private void Capture(string token)
+        {
+            if (CapturedToken != null) return;
+            CapturedToken = token;
+            BeginInvoke((Action)(() =>
+            {
+                DialogResult = DialogResult.OK;
+                Close();
+            }));
+        }
+
+        private static bool IsJwt(string token)
+        {
+            return !string.IsNullOrEmpty(token) && token.Split('.').Length == 3 && token.Length > 40;
+        }
+
+        private static string Unwrap(string raw)
+        {
+            if (string.IsNullOrEmpty(raw) || raw == "null") return "";
+            var s = raw.Trim();
+            if (s.Length >= 2 && s[0] == '"' && s[s.Length - 1] == '"')
+            {
+                s = s.Substring(1, s.Length - 2);
+            }
+            return s.Replace("\\\"", "\"").Replace("\\\\", "\\");
+        }
+
         protected override void Dispose(bool disposing)
         {
             if (disposing)
             {
-                if (_revealTimer != null) { _revealTimer.Dispose(); _revealTimer = null; }
+                if (_scanTimer != null) { _scanTimer.Dispose(); _scanTimer = null; }
                 if (_web != null) _web.Dispose();
             }
             base.Dispose(disposing);

@@ -273,11 +273,7 @@ namespace DataverseStoragePredictor
                 }
                 if (string.IsNullOrEmpty(token))
                 {
-                    MessageBox.Show(
-                        "Sign-in did not return a token. If a sign-in window appeared, please complete it; " +
-                        "otherwise click Load Data to try again.",
-                        "Sign-in", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                    return;
+                    return; // window was closed before a token could be captured
                 }
                 _tokenStore.Save(token);
             }
