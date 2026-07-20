@@ -53,6 +53,7 @@ namespace DataverseStoragePredictor
         private static readonly Color GridLine = Color.FromArgb(233, 234, 238);
         private static readonly Color EditableCol = Color.FromArgb(255, 251, 230);
         private static readonly Color StripBack = Color.FromArgb(245, 246, 248);
+        private static readonly Color IconGray = Color.FromArgb(96, 96, 100);
 
         public MyPluginControl()
         {
@@ -133,20 +134,32 @@ namespace DataverseStoragePredictor
             SetDoubleBuffered(gridTables);
 
             // Toolbar
-            toolStripMenu.RenderMode = ToolStripRenderMode.System;
+            toolStripMenu.Renderer = new ToolStripProfessionalRenderer(new ModernColors()) { RoundedEdges = false };
             toolStripMenu.GripStyle = ToolStripGripStyle.Hidden;
             toolStripMenu.BackColor = Color.White;
-            toolStripMenu.Padding = new Padding(6, 4, 6, 4);
+            toolStripMenu.Padding = new Padding(8, 6, 8, 6);
+            toolStripMenu.ImageScalingSize = new Size(18, 18);
             toolStripMenu.Font = new Font("Segoe UI", 9F);
             foreach (ToolStripItem item in toolStripMenu.Items)
             {
-                item.Padding = new Padding(6, 2, 6, 2);
+                item.Padding = new Padding(6, 3, 6, 3);
             }
+
+            // Action-button icons (Segoe MDL2 Assets glyphs)
+            tsbLoad.DisplayStyle = ToolStripItemDisplayStyle.ImageAndText;
+            tsbLoad.Image = GlyphIcon(0xE72C, Accent);    // Refresh
+            tsbLoad.Text = "Load data";
+            tsbExport.DisplayStyle = ToolStripItemDisplayStyle.ImageAndText;
+            tsbExport.Image = GlyphIcon(0xE896, Accent);  // Download
+            tsbExport.Text = "Export CSV";
+            tsbClose.DisplayStyle = ToolStripItemDisplayStyle.ImageAndText;
+            tsbClose.Image = GlyphIcon(0xE8BB, IconGray); // Close
+            tsbClose.Text = "Close";
             tsbClose.Alignment = ToolStripItemAlignment.Right;
 
             // Search / filter box
             toolStripMenu.Items.Add(new ToolStripSeparator());
-            toolStripMenu.Items.Add(new ToolStripLabel("Filter:"));
+            toolStripMenu.Items.Add(new ToolStripLabel { Image = GlyphIcon(0xE721, IconGray) }); // Search
             _search = new ToolStripTextBox("tstSearch") { AutoSize = false, Width = 220 };
             _search.TextChanged += (s, e) =>
             {
@@ -227,6 +240,56 @@ namespace DataverseStoragePredictor
             var property = typeof(DataGridView).GetProperty(
                 "DoubleBuffered", BindingFlags.Instance | BindingFlags.NonPublic);
             if (property != null) property.SetValue(grid, true, null);
+        }
+
+        /// <summary>Renders a Segoe MDL2 Assets glyph to a small transparent bitmap for a toolbar icon.</summary>
+        private static Image GlyphIcon(int codePoint, Color color)
+        {
+            var bmp = new Bitmap(20, 20);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+                using (var font = new Font("Segoe MDL2 Assets", 12F, FontStyle.Regular, GraphicsUnit.Pixel))
+                using (var brush = new SolidBrush(color))
+                using (var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                {
+                    g.DrawString(char.ConvertFromUtf32(codePoint), font, brush, new RectangleF(0, 0, 20, 20), format);
+                }
+            }
+            return bmp;
+        }
+
+        /// <summary>Flat, accent-tinted color table for a modern toolbar look.</summary>
+        private class ModernColors : ProfessionalColorTable
+        {
+            private static readonly Color Hover = Color.FromArgb(225, 240, 253);
+            private static readonly Color Pressed = Color.FromArgb(204, 229, 250);
+            private static readonly Color Border = Color.FromArgb(0, 120, 212);
+
+            public ModernColors() { UseSystemColors = false; }
+
+            public override Color ButtonSelectedHighlight { get { return Hover; } }
+            public override Color ButtonSelectedGradientBegin { get { return Hover; } }
+            public override Color ButtonSelectedGradientMiddle { get { return Hover; } }
+            public override Color ButtonSelectedGradientEnd { get { return Hover; } }
+            public override Color ButtonPressedGradientBegin { get { return Pressed; } }
+            public override Color ButtonPressedGradientMiddle { get { return Pressed; } }
+            public override Color ButtonPressedGradientEnd { get { return Pressed; } }
+            public override Color ButtonCheckedGradientBegin { get { return Pressed; } }
+            public override Color ButtonCheckedGradientMiddle { get { return Pressed; } }
+            public override Color ButtonCheckedGradientEnd { get { return Pressed; } }
+            public override Color ButtonCheckedHighlight { get { return Pressed; } }
+            public override Color ButtonSelectedBorder { get { return Border; } }
+            public override Color CheckBackground { get { return Pressed; } }
+            public override Color CheckSelectedBackground { get { return Pressed; } }
+            public override Color CheckPressedBackground { get { return Pressed; } }
+            public override Color ToolStripBorder { get { return Color.FromArgb(230, 230, 235); } }
+            public override Color ToolStripGradientBegin { get { return Color.White; } }
+            public override Color ToolStripGradientMiddle { get { return Color.White; } }
+            public override Color ToolStripGradientEnd { get { return Color.White; } }
+            public override Color SeparatorDark { get { return Color.FromArgb(224, 224, 228); } }
+            public override Color SeparatorLight { get { return Color.White; } }
         }
 
         private void MyPluginControl_Load(object sender, EventArgs e)
