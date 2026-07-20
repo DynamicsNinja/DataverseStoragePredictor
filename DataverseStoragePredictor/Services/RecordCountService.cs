@@ -1,7 +1,7 @@
 using Microsoft.Crm.Sdk.Messages;
 using Microsoft.Xrm.Sdk;
 using Microsoft.Xrm.Sdk.Messages;
-using Microsoft.Xrm.Sdk.Metadata;
+using Microsoft.Xrm.Sdk.Metadata.Query;
 using Microsoft.Xrm.Sdk.Query;
 using System;
 using System.Collections.Concurrent;
@@ -24,10 +24,45 @@ namespace DataverseStoragePredictor.Services
         }
     }
 
+    /// <summary>Lightweight entity index (logical names + custom flags) loaded once per run.</summary>
+    public class EntityIndex
+    {
+        public HashSet<string> ValidNames { get; set; }
+        public Dictionary<string, bool> IsCustomByLogical { get; set; }
+
+        public EntityIndex()
+        {
+            ValidNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            IsCustomByLogical = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
     public class RecordCountService
     {
         private const int BatchSize = 100;
         private const int MaxParallelism = 8;
+
+        /// <summary>
+        /// Loads only LogicalName + IsCustomEntity for every entity via RetrieveMetadataChanges.
+        /// Far lighter than RetrieveAllEntities, and safe to run in parallel with the licensing call.
+        /// </summary>
+        public EntityIndex LoadEntityIndex(IOrganizationService service)
+        {
+            var query = new EntityQueryExpression
+            {
+                Properties = new MetadataPropertiesExpression("LogicalName", "IsCustomEntity")
+            };
+            var response = (RetrieveMetadataChangesResponse)service.Execute(
+                new RetrieveMetadataChangesRequest { Query = query });
+
+            var index = new EntityIndex();
+            foreach (var m in response.EntityMetadata)
+            {
+                index.ValidNames.Add(m.LogicalName);
+                index.IsCustomByLogical[m.LogicalName] = m.IsCustomEntity.GetValueOrDefault();
+            }
+            return index;
+        }
 
         /// <summary>
         /// Returns record counts keyed by the original resourceId (lowercased).
@@ -38,33 +73,20 @@ namespace DataverseStoragePredictor.Services
         /// WHOLE batch if any single name is invalid). Entities the snapshot doesn't cover
         /// (userquery, stringmap, ...) get an exact live count. Non-entities are skipped.
         /// </summary>
-        public TableCountInfo GetRecordCounts(IOrganizationService service, IEnumerable<string> resourceIds)
+        public TableCountInfo GetRecordCounts(IOrganizationService service, IEnumerable<string> resourceIds, EntityIndex index)
         {
             var distinct = resourceIds
                 .Where(r => !string.IsNullOrEmpty(r))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
-            var validNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var isCustomByLogical = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-            try
-            {
-                var metadata = (RetrieveAllEntitiesResponse)service.Execute(new RetrieveAllEntitiesRequest
-                {
-                    EntityFilters = EntityFilters.Entity,
-                    RetrieveAsIfPublished = false
-                });
-                foreach (var m in metadata.EntityMetadata)
-                {
-                    validNames.Add(m.LogicalName);
-                    isCustomByLogical[m.LogicalName] = m.IsCustomEntity.GetValueOrDefault();
-                }
-            }
-            catch
+            if (index == null)
             {
                 // Metadata unavailable (e.g. missing privilege): fall back to isolated per-table probing.
                 return PerTableFallback(service, distinct);
             }
+            var validNames = index.ValidNames;
+            var isCustomByLogical = index.IsCustomByLogical;
 
             // resourceId -> entity logical name (only real entities survive)
             var resourceToLogical = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

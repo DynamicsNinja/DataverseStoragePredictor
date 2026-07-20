@@ -10,6 +10,7 @@ using System.Linq;
 using System.Drawing;
 using System.Reflection;
 using System.Text;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using XrmToolBox.Extensibility;
 
@@ -254,15 +255,24 @@ namespace DataverseStoragePredictor
                 Message = "Loading storage data...",
                 Work = (worker, args) =>
                 {
-                    var resources = _licensingClient.GetDatabaseResources(token, tenantId, environmentId);
+                    // Licensing paging and entity-metadata load are independent: run them together.
+                    List<LicensingResource> resources = null;
+                    EntityIndex index = null;
+                    _countWarning = null;
+                    Parallel.Invoke(
+                        () => { resources = _licensingClient.GetDatabaseResources(token, tenantId, environmentId); },
+                        () =>
+                        {
+                            try { index = _recordCountService.LoadEntityIndex(Service); }
+                            catch (Exception metaEx) { LogWarning("Entity metadata load failed: " + metaEx.Message); }
+                        });
 
                     worker.ReportProgress(50, "Counting records...");
-                    _countWarning = null;
                     TableCountInfo info;
                     try
                     {
                         info = _recordCountService.GetRecordCounts(
-                            Service, resources.Select(r => r.ResourceId));
+                            Service, resources.Select(r => r.ResourceId), index);
                     }
                     catch (Exception countEx)
                     {
