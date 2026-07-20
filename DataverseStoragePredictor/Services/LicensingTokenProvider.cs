@@ -6,8 +6,9 @@ namespace DataverseStoragePredictor.Services
 {
     public class LicensingTokenProvider
     {
-        private const string PrimaryClientId = "065d9450-1e87-434e-ac2f-69af271549ed";
-        private const string FallbackClientId = "04b07795-8ddb-461a-bbee-02f9e1bf7b46";
+        // Azure CLI first-party public client: allows http://localhost redirects.
+        // The PPAC client (065d9450-...) rejects localhost interactive redemption (AADSTS50011).
+        private const string ClientId = "04b07795-8ddb-461a-bbee-02f9e1bf7b46";
         private static readonly string[] Scopes = { "https://licensing.powerplatform.microsoft.com/.default" };
 
         private IPublicClientApplication _app;
@@ -15,15 +16,7 @@ namespace DataverseStoragePredictor.Services
 
         public string GetToken(Guid tenantId)
         {
-            try
-            {
-                return Acquire(PrimaryClientId, tenantId);
-            }
-            catch (MsalException) when (_clientIdInUse == PrimaryClientId)
-            {
-                _app = null;
-                return Acquire(FallbackClientId, tenantId);
-            }
+            return Acquire(ClientId, tenantId);
         }
 
         public void Reset()
