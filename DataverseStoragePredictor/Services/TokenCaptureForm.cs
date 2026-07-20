@@ -37,19 +37,7 @@ namespace DataverseStoragePredictor.Services
                 Text = "Sign in, then open your environment's Capacity / Storage page. " +
                        "This window closes automatically once the storage token is captured."
             };
-            var paste = new Button { Text = "Paste token instead", Dock = DockStyle.Right, Width = 160 };
-            paste.Click += (s, e) =>
-            {
-                var manual = ManualPaste();
-                if (!string.IsNullOrEmpty(manual))
-                {
-                    CapturedToken = manual;
-                    DialogResult = DialogResult.OK;
-                    Close();
-                }
-            };
             top.Controls.Add(_status);
-            top.Controls.Add(paste);
 
             _web = new WebView2 { Dock = DockStyle.Fill };
             Controls.Add(_web);
@@ -83,8 +71,7 @@ namespace DataverseStoragePredictor.Services
             }
             catch (Exception ex)
             {
-                _status.Text = "Browser could not start: " + ex.Message +
-                               "   Use 'Paste token instead'.";
+                _status.Text = "Browser could not start: " + ex.Message + "   Close and try again.";
             }
         }
 
@@ -112,56 +99,6 @@ namespace DataverseStoragePredictor.Services
             catch
             {
                 // ignore malformed requests; keep listening
-            }
-        }
-
-        private string ManualPaste()
-        {
-            using (var form = new Form
-            {
-                Text = "Paste licensing API bearer token",
-                Width = 640,
-                Height = 320,
-                StartPosition = FormStartPosition.CenterParent,
-                MinimizeBox = false,
-                MaximizeBox = false
-            })
-            {
-                var label = new Label
-                {
-                    Dock = DockStyle.Top,
-                    Height = 70,
-                    Padding = new Padding(8),
-                    Text = "Press F12 in this window > Network, find a request to " +
-                           "licensing.powerplatform.microsoft.com and copy the Authorization " +
-                           "header value (with or without the 'Bearer ' prefix)."
-                };
-                var textBox = new TextBox { Multiline = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical };
-                var buttons = new FlowLayoutPanel
-                {
-                    Dock = DockStyle.Bottom,
-                    FlowDirection = FlowDirection.RightToLeft,
-                    Height = 44,
-                    Padding = new Padding(8)
-                };
-                var ok = new Button { Text = "OK", DialogResult = DialogResult.OK };
-                var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel };
-                buttons.Controls.Add(ok);
-                buttons.Controls.Add(cancel);
-                form.Controls.Add(textBox);
-                form.Controls.Add(buttons);
-                form.Controls.Add(label);
-                form.AcceptButton = ok;
-                form.CancelButton = cancel;
-
-                if (form.ShowDialog(this) != DialogResult.OK) return null;
-
-                var token = (textBox.Text ?? "").Trim().Trim('"');
-                if (token.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
-                {
-                    token = token.Substring(7).Trim();
-                }
-                return token.Length == 0 ? null : token;
             }
         }
 
