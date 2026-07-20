@@ -36,7 +36,7 @@ namespace DataverseStoragePredictor.Services
 
     public class RecordCountService
     {
-        private const int SnapshotBatchSize = 500;
+        private const int SnapshotBatchSize = 250;
         private const int MaxParallelism = 8;
 
         /// <summary>
@@ -95,27 +95,29 @@ namespace DataverseStoragePredictor.Services
         }
 
         /// <summary>
-        /// Bulk record counts for many entities from the record-count snapshot, in a few large batched
-        /// requests run in parallel. Returns logical name -> count for entities the snapshot covers.
+        /// Record counts from the snapshot in parallel batches of <see cref="SnapshotBatchSize"/>.
+        /// Invokes <paramref name="onBatch"/> with each batch's results (logical name -> count) as
+        /// soon as that request responds, so the UI can populate progressively.
         /// </summary>
-        public Dictionary<string, long> BulkSnapshotCounts(IOrganizationService service, IEnumerable<string> logicals)
+        public void SnapshotCounts(IOrganizationService service, IEnumerable<string> logicals, Action<Dictionary<string, long>> onBatch)
         {
             var distinct = logicals
                 .Where(n => !string.IsNullOrEmpty(n))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
-            var result = new ConcurrentDictionary<string, long>(StringComparer.OrdinalIgnoreCase);
             var batches = new List<string[]>();
             for (int i = 0; i < distinct.Count; i += SnapshotBatchSize)
             {
                 batches.Add(distinct.Skip(i).Take(SnapshotBatchSize).ToArray());
             }
 
-            Parallel.ForEach(batches, new ParallelOptions { MaxDegreeOfParallelism = MaxParallelism },
-                batch => CountBatch(service, batch, result));
-
-            return new Dictionary<string, long>(result, StringComparer.OrdinalIgnoreCase);
+            Parallel.ForEach(batches, new ParallelOptions { MaxDegreeOfParallelism = MaxParallelism }, batch =>
+            {
+                var result = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+                CountBatch(service, batch, result);
+                if (result.Count > 0 && onBatch != null) onBatch(result);
+            });
         }
 
         /// <summary>Exact live counts (ReturnTotalRecordCount) for entities the snapshot didn't cover.
@@ -181,7 +183,7 @@ namespace DataverseStoragePredictor.Services
             });
         }
 
-        private static void CountBatch(IOrganizationService service, string[] batch, ConcurrentDictionary<string, long> result)
+        private static void CountBatch(IOrganizationService service, string[] batch, IDictionary<string, long> result)
         {
             try
             {
@@ -208,7 +210,7 @@ namespace DataverseStoragePredictor.Services
             }
         }
 
-        private static void Absorb(RetrieveTotalRecordCountResponse response, ConcurrentDictionary<string, long> result)
+        private static void Absorb(RetrieveTotalRecordCountResponse response, IDictionary<string, long> result)
         {
             var collection = response.EntityRecordCountCollection;
             if (collection == null) return;

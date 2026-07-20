@@ -29,14 +29,16 @@ namespace DataverseStoragePredictor
         private Dictionary<string, DataGridViewRow> _gridRowByKey = new Dictionary<string, DataGridViewRow>(StringComparer.OrdinalIgnoreCase);
         private EntityIndex _index;
         private ConcurrentQueue<List<LicensingResource>> _pageQueue;
-        private Dictionary<string, long> _snapshotByLogical;
+        private ConcurrentDictionary<string, long> _countMap;
         private Dictionary<string, List<TableStorageRow>> _rowsByLogical = new Dictionary<string, List<TableStorageRow>>(StringComparer.OrdinalIgnoreCase);
-        private ConcurrentQueue<KeyValuePair<string, long>> _liveLogicalQueue;
+        private ConcurrentQueue<KeyValuePair<string, long>> _countApplyQueue;
         private ConcurrentQueue<KeyValuePair<string, long>> _liveResourceQueue;
         private Timer _drainTimer;
-        private volatile bool _sizesDone, _snapshotDone, _snapshotApplied, _liveStarted, _liveDone;
+        private long _countedTotal;
+        private volatile bool _sizesDone, _snapshotDone, _liveStarted, _liveDone;
         private volatile bool _authFailed;
         private string _sizeError, _countError;
+        private ToolStripProgressBar _progressBar;
         private string _filterText = "";
         private ToolStripTextBox _search;
         private ToolStripButton _btnZeroRecords;
@@ -205,6 +207,23 @@ namespace DataverseStoragePredictor
             statusStrip.Font = new Font("Segoe UI Semibold", 9F);
             lblTotals.ForeColor = Color.FromArgb(60, 60, 65);
             lblTotals.Padding = new Padding(6, 0, 0, 0);
+            lblTotals.Spring = true;
+            lblTotals.TextAlign = ContentAlignment.MiddleLeft;
+
+            _progressBar = new ToolStripProgressBar
+            {
+                Style = ProgressBarStyle.Marquee,
+                MarqueeAnimationSpeed = 30,
+                AutoSize = false,
+                Width = 160,
+                Visible = false
+            };
+            statusStrip.Items.Insert(0, _progressBar);
+        }
+
+        private void SetLoading(bool loading)
+        {
+            if (_progressBar != null) _progressBar.Visible = loading;
         }
 
         private static ToolStripButton NewToggle(string text, string tooltip, EventHandler onChanged)
@@ -363,6 +382,7 @@ namespace DataverseStoragePredictor
             _index = null;
             _rows = new List<TableStorageRow>();
             RenderRows();
+            SetLoading(true);
             lblTotals.Text = "Loading metadata…";
 
             var service = Service;
@@ -393,13 +413,14 @@ namespace DataverseStoragePredictor
             var index = _index;
 
             _pageQueue = new ConcurrentQueue<List<LicensingResource>>();
-            _liveLogicalQueue = new ConcurrentQueue<KeyValuePair<string, long>>();
+            _countApplyQueue = new ConcurrentQueue<KeyValuePair<string, long>>();
             _liveResourceQueue = new ConcurrentQueue<KeyValuePair<string, long>>();
-            _snapshotByLogical = null;
+            _countMap = new ConcurrentDictionary<string, long>(StringComparer.OrdinalIgnoreCase);
             _rowsByLogical = new Dictionary<string, List<TableStorageRow>>(StringComparer.OrdinalIgnoreCase);
-            _sizesDone = _snapshotDone = _snapshotApplied = _liveStarted = _liveDone = false;
+            _sizesDone = _snapshotDone = _liveStarted = _liveDone = false;
             _authFailed = false;
             _sizeError = _countError = null;
+            _countedTotal = 0;
 
             lblTotals.Text = "Loading…";
 
@@ -416,19 +437,29 @@ namespace DataverseStoragePredictor
                 finally { _sizesDone = true; }
             });
 
-            // Stream B: bulk record counts from the snapshot (needs metadata).
+            // Stream B: record counts, batched 250 at a time, each batch surfaced as it responds.
             if (index != null)
             {
                 Task.Run(() =>
                 {
-                    try { _snapshotByLogical = _recordCountService.BulkSnapshotCounts(service, index.ValidNames); }
-                    catch (Exception ex) { _countError = ex.Message; LogError("Bulk count failed: " + ex); }
+                    try
+                    {
+                        _recordCountService.SnapshotCounts(service, index.ValidNames, batch =>
+                        {
+                            var q = _countApplyQueue;
+                            foreach (var kv in batch)
+                            {
+                                if (_countMap != null) _countMap[kv.Key] = kv.Value;
+                                if (q != null) q.Enqueue(kv);
+                            }
+                        });
+                    }
+                    catch (Exception ex) { _countError = ex.Message; LogError("Count failed: " + ex); }
                     finally { _snapshotDone = true; }
                 });
             }
             else
             {
-                _snapshotByLogical = new Dictionary<string, long>();
                 _snapshotDone = true;
             }
 
@@ -446,9 +477,10 @@ namespace DataverseStoragePredictor
                 _drainTimer = null;
             }
             _pageQueue = null;
-            _liveLogicalQueue = null;
+            _countApplyQueue = null;
             _liveResourceQueue = null;
             _sizesDone = _snapshotDone = _liveDone = true;
+            SetLoading(false);
         }
 
         private void StreamTick(object sender, EventArgs e)
@@ -461,35 +493,28 @@ namespace DataverseStoragePredictor
                 AppendPage(page);
             }
 
-            // 2. Apply the bulk snapshot counts once they are ready.
-            if (_snapshotDone && !_snapshotApplied)
-            {
-                if (_snapshotByLogical == null) _snapshotByLogical = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-                _snapshotApplied = true;
-                ApplySnapshotCounts();
-            }
+            // 2. Apply count results as they stream in (snapshot batches, then live fallback).
+            KeyValuePair<string, long> kv;
+            var applyQueue = _countApplyQueue;
+            while (applyQueue != null && applyQueue.TryDequeue(out kv)) ApplyLogicalCount(kv.Key, kv.Value);
+            var liveResource = _liveResourceQueue;
+            while (liveResource != null && liveResource.TryDequeue(out kv)) SetRowCountByKey(kv.Key, kv.Value);
 
-            // 3. After sizes + snapshot are in, fill the few tables the snapshot missed.
-            if (_sizesDone && _snapshotApplied && !_liveStarted)
+            // 3. Once sizes and the snapshot pass are in, fill the few tables the snapshot missed.
+            if (_sizesDone && _snapshotDone && !_liveStarted)
             {
                 StartLiveFallback();
             }
 
-            // 4. Apply live-count results.
-            KeyValuePair<string, long> kv;
-            var liveLogical = _liveLogicalQueue;
-            while (liveLogical != null && liveLogical.TryDequeue(out kv)) ApplyLogicalCount(kv.Key, kv.Value);
-            var liveResource = _liveResourceQueue;
-            while (liveResource != null && liveResource.TryDequeue(out kv)) SetRowCountByKey(kv.Key, kv.Value);
-
-            // 5. Completion.
+            // 4. Completion.
             bool sizesDrained = _sizesDone && (pageQueue == null || pageQueue.IsEmpty);
-            bool countsDrained = _liveDone
-                && (_liveLogicalQueue == null || _liveLogicalQueue.IsEmpty)
+            bool countsDrained = _snapshotDone && _liveDone
+                && (_countApplyQueue == null || _countApplyQueue.IsEmpty)
                 && (_liveResourceQueue == null || _liveResourceQueue.IsEmpty);
-            if (sizesDrained && _snapshotApplied && countsDrained)
+            if (sizesDrained && countsDrained)
             {
                 if (_drainTimer != null) { _drainTimer.Stop(); _drainTimer.Dispose(); _drainTimer = null; }
+                SetLoading(false);
                 UpdateTotals();
                 if (_authFailed)
                 {
@@ -512,8 +537,11 @@ namespace DataverseStoragePredictor
             }
             else
             {
-                lblTotals.Text = "Loaded " + _rows.Count.ToString("N0") + " tables…"
-                    + (_snapshotApplied && _liveDone ? "" : "  (counting)");
+                var stage = !_sizesDone ? "loading tables" : "counting records";
+                lblTotals.Text = string.Format("{0}…  {1} tables, {2} counted",
+                    char.ToUpper(stage[0]) + stage.Substring(1),
+                    _rows.Count.ToString("N0"),
+                    _countedTotal.ToString("N0"));
             }
         }
 
@@ -540,7 +568,7 @@ namespace DataverseStoragePredictor
             }
 
             var missing = _rowsByLogical.Keys
-                .Where(l => _snapshotByLogical == null || !_snapshotByLogical.ContainsKey(l))
+                .Where(l => _countMap == null || !_countMap.ContainsKey(l))
                 .ToList();
             if (missing.Count == 0) { _liveDone = true; return; }
 
@@ -548,8 +576,12 @@ namespace DataverseStoragePredictor
             {
                 try
                 {
-                    _recordCountService.LiveCounts(service, missing,
-                        (logical, count) => { var q = _liveLogicalQueue; if (q != null) q.Enqueue(new KeyValuePair<string, long>(logical, count)); });
+                    _recordCountService.LiveCounts(service, missing, (logical, count) =>
+                    {
+                        if (_countMap != null) _countMap[logical] = count;
+                        var q = _countApplyQueue;
+                        if (q != null) q.Enqueue(new KeyValuePair<string, long>(logical, count));
+                    });
                 }
                 catch (Exception ex) { if (_countError == null) _countError = ex.Message; }
                 finally { _liveDone = true; }
@@ -569,10 +601,10 @@ namespace DataverseStoragePredictor
                 identities.TryGetValue(key, out id);
 
                 long? count = null;
-                if (id != null && id.Logical != null && _snapshotByLogical != null)
+                if (id != null && id.Logical != null && _countMap != null)
                 {
                     long c;
-                    if (_snapshotByLogical.TryGetValue(id.Logical, out c)) count = c;
+                    if (_countMap.TryGetValue(id.Logical, out c)) count = c;
                 }
 
                 var row = new TableStorageRow
@@ -617,17 +649,6 @@ namespace DataverseStoragePredictor
             _gridRowByKey[row.TableName.ToLowerInvariant()] = gridTables.Rows[index];
         }
 
-        private void ApplySnapshotCounts()
-        {
-            if (_snapshotByLogical == null) return;
-            foreach (var pair in _rowsByLogical)
-            {
-                long count;
-                if (!_snapshotByLogical.TryGetValue(pair.Key, out count)) continue;
-                foreach (var row in pair.Value) SetRowCount(row, count);
-            }
-        }
-
         private void ApplyLogicalCount(string logical, long count)
         {
             List<TableStorageRow> rows;
@@ -643,6 +664,7 @@ namespace DataverseStoragePredictor
 
         private void SetRowCount(TableStorageRow row, long count)
         {
+            if (!row.RecordCount.HasValue) _countedTotal++;
             row.RecordCount = count;
             DataGridViewRow gridRow;
             if (_gridRowByKey.TryGetValue(row.TableName.ToLowerInvariant(), out gridRow))
