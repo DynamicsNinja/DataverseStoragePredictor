@@ -1,5 +1,6 @@
 using Microsoft.Crm.Sdk.Messages;
 using Microsoft.Xrm.Sdk;
+using Microsoft.Xrm.Sdk.Query;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -31,6 +32,9 @@ namespace DataverseStoragePredictor.Services
 
             Parallel.ForEach(distinct, options, resourceId =>
             {
+                var key = resourceId.ToLowerInvariant();
+
+                // Fast path: the periodically-computed record-count snapshot.
                 foreach (var candidate in CandidateNames(resourceId))
                 {
                     try
@@ -40,19 +44,54 @@ namespace DataverseStoragePredictor.Services
                         var collection = response.EntityRecordCountCollection;
                         if (collection != null && collection.ContainsKey(candidate))
                         {
-                            result[resourceId.ToLowerInvariant()] = collection[candidate];
-                            break;
+                            result[key] = collection[candidate];
+                            return;
                         }
                     }
                     catch
                     {
-                        // Unknown/uncountable entity or missing privilege for this one table:
-                        // try the next candidate name, otherwise leave this table's count blank.
+                        // Try the next candidate, then the live-count fallback below.
+                    }
+                }
+
+                // Fallback: entities the snapshot doesn't track (userquery, stringmap, ...).
+                // A real ReturnTotalRecordCount query gives an exact number up to 50,000 rows.
+                foreach (var candidate in CandidateNames(resourceId))
+                {
+                    try
+                    {
+                        long live;
+                        if (TryLiveCount(service, candidate, out live))
+                        {
+                            result[key] = live;
+                            return;
+                        }
+                    }
+                    catch
+                    {
+                        // Unknown entity or missing privilege for this table: leave it blank.
                     }
                 }
             });
 
             return new Dictionary<string, long>(result, StringComparer.OrdinalIgnoreCase);
+        }
+
+        private static bool TryLiveCount(IOrganizationService service, string entityName, out long count)
+        {
+            count = 0;
+            var query = new QueryExpression(entityName)
+            {
+                ColumnSet = new ColumnSet(false),
+                PageInfo = new PagingInfo { Count = 1, PageNumber = 1, ReturnTotalRecordCount = true }
+            };
+            var result = service.RetrieveMultiple(query);
+            if (result.TotalRecordCount >= 0)
+            {
+                count = result.TotalRecordCount;
+                return true;
+            }
+            return false;
         }
 
         private static IEnumerable<string> CandidateNames(string resourceId)
