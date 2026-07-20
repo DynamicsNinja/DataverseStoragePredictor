@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Collections.Concurrent;
 using System.Drawing;
 using System.Reflection;
 using System.Text;
@@ -24,7 +25,13 @@ namespace DataverseStoragePredictor
         private readonly RecordCountService _recordCountService = new RecordCountService();
         private List<TableStorageRow> _rows = new List<TableStorageRow>();
         private List<TableStorageRow> _visibleRows = new List<TableStorageRow>();
-        private string _countWarning;
+        private Dictionary<string, TableStorageRow> _modelByKey = new Dictionary<string, TableStorageRow>(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, DataGridViewRow> _gridRowByKey = new Dictionary<string, DataGridViewRow>(StringComparer.OrdinalIgnoreCase);
+        private ConcurrentQueue<KeyValuePair<string, long>> _countQueue;
+        private Timer _drainTimer;
+        private volatile bool _countingDone;
+        private long _countApplied;
+        private string _countError;
         private string _filterText = "";
         private ToolStripTextBox _search;
         private ToolStripButton _btnZeroRecords;
@@ -145,21 +152,21 @@ namespace DataverseStoragePredictor
                 item.Padding = new Padding(6, 3, 6, 3);
             }
 
-            // Action-button icons (Segoe MDL2 Assets glyphs)
+            // Action-button icons (embedded PNGs)
             tsbLoad.DisplayStyle = ToolStripItemDisplayStyle.ImageAndText;
-            tsbLoad.Image = GlyphIcon(0xE72C, Accent);    // Refresh
+            tsbLoad.Image = PngIcon("icon_load.png");
             tsbLoad.Text = "Load data";
             tsbExport.DisplayStyle = ToolStripItemDisplayStyle.ImageAndText;
-            tsbExport.Image = GlyphIcon(0xE896, Accent);  // Download
+            tsbExport.Image = PngIcon("icon_export.png");
             tsbExport.Text = "Export CSV";
             tsbClose.DisplayStyle = ToolStripItemDisplayStyle.ImageAndText;
-            tsbClose.Image = GlyphIcon(0xE8BB, IconGray); // Close
+            tsbClose.Image = PngIcon("icon_close.png");
             tsbClose.Text = "Close";
             tsbClose.Alignment = ToolStripItemAlignment.Right;
 
             // Search / filter box
             toolStripMenu.Items.Add(new ToolStripSeparator());
-            toolStripMenu.Items.Add(new ToolStripLabel { Image = GlyphIcon(0xE721, IconGray) }); // Search
+            toolStripMenu.Items.Add(new ToolStripLabel { Image = PngIcon("icon_search.png") });
             _search = new ToolStripTextBox("tstSearch") { AutoSize = false, Width = 220 };
             _search.TextChanged += (s, e) =>
             {
@@ -242,22 +249,25 @@ namespace DataverseStoragePredictor
             if (property != null) property.SetValue(grid, true, null);
         }
 
-        /// <summary>Renders a Segoe MDL2 Assets glyph to a small transparent bitmap for a toolbar icon.</summary>
-        private static Image GlyphIcon(int codePoint, Color color)
+        /// <summary>Loads an embedded PNG toolbar icon (independent of any installed icon font).</summary>
+        private static Image PngIcon(string fileName)
         {
-            var bmp = new Bitmap(20, 20);
-            using (var g = Graphics.FromImage(bmp))
+            try
             {
-                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
-                using (var font = new Font("Segoe MDL2 Assets", 12F, FontStyle.Regular, GraphicsUnit.Pixel))
-                using (var brush = new SolidBrush(color))
-                using (var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                var asm = Assembly.GetExecutingAssembly();
+                using (var stream = asm.GetManifestResourceStream("DataverseStoragePredictor.Resources." + fileName))
                 {
-                    g.DrawString(char.ConvertFromUtf32(codePoint), font, brush, new RectangleF(0, 0, 20, 20), format);
+                    if (stream == null) return null;
+                    using (var img = Image.FromStream(stream))
+                    {
+                        return new Bitmap(img);
+                    }
                 }
             }
-            return bmp;
+            catch
+            {
+                return null;
+            }
         }
 
         /// <summary>Flat, accent-tinted color table for a modern toolbar look.</summary>
@@ -341,15 +351,16 @@ namespace DataverseStoragePredictor
                 _tokenStore.Save(token);
             }
 
+            StopCounting();
+
+            // Phase 1: fetch the table list (sizes) and entity metadata, then show tables immediately.
             WorkAsync(new WorkAsyncInfo
             {
-                Message = "Loading storage data...",
+                Message = "Loading tables...",
                 Work = (worker, args) =>
                 {
-                    // Licensing paging and entity-metadata load are independent: run them together.
                     List<LicensingResource> resources = null;
                     EntityIndex index = null;
-                    _countWarning = null;
                     Parallel.Invoke(
                         () => { resources = _licensingClient.GetDatabaseResources(token, tenantId, environmentId); },
                         () =>
@@ -357,46 +368,8 @@ namespace DataverseStoragePredictor
                             try { index = _recordCountService.LoadEntityIndex(Service); }
                             catch (Exception metaEx) { LogWarning("Entity metadata load failed: " + metaEx.Message); }
                         });
-
-                    worker.ReportProgress(50, "Counting records...");
-                    TableCountInfo info;
-                    try
-                    {
-                        info = _recordCountService.GetRecordCounts(
-                            Service, resources.Select(r => r.ResourceId), index);
-                    }
-                    catch (Exception countEx)
-                    {
-                        info = new TableCountInfo();
-                        _countWarning = countEx.Message;
-                        LogError("Record count retrieval failed: " + countEx);
-                    }
-
-                    var rows = new List<TableStorageRow>();
-                    foreach (var resource in resources)
-                    {
-                        var key = resource.ResourceId.ToLowerInvariant();
-                        long count;
-                        var hasCount = info.Counts.TryGetValue(key, out count);
-                        bool custom;
-                        var hasCustom = info.IsCustom.TryGetValue(key, out custom);
-                        string logical;
-                        info.LogicalName.TryGetValue(key, out logical);
-                        string display;
-                        info.DisplayName.TryGetValue(key, out display);
-                        rows.Add(new TableStorageRow
-                        {
-                            TableName = resource.ResourceId,
-                            LogicalName = logical,
-                            DisplayName = display,
-                            ConsumedBytes = resource.ConsumedBytes,
-                            RecordCount = hasCount ? (long?)count : null,
-                            IsCustom = hasCustom ? (bool?)custom : null
-                        });
-                    }
-                    args.Result = rows;
+                    args.Result = new object[] { resources, index };
                 },
-                ProgressChanged = e2 => SetWorkingMessage(e2.UserState as string ?? "Working..."),
                 PostWorkCallBack = (args) =>
                 {
                     if (args.Error != null)
@@ -416,20 +389,131 @@ namespace DataverseStoragePredictor
                         }
                         return;
                     }
-                    _rows = (List<TableStorageRow>)args.Result;
-                    RenderRows();
 
-                    if (!string.IsNullOrEmpty(_countWarning))
-                    {
-                        MessageBox.Show(
-                            "Storage data loaded, but record counts could not be read from Dataverse:\n\n" +
-                            _countWarning +
-                            "\n\nThis usually means the connected identity lacks a required privilege. " +
-                            "Reconnect as a user with full read privileges to populate the Records column.",
-                            "Record counts unavailable", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    }
+                    var result = (object[])args.Result;
+                    var resources = (List<LicensingResource>)result[0];
+                    var index = (EntityIndex)result[1];
+
+                    BuildRows(resources, index);
+                    RenderRows();
+                    StartCounting(index);
                 }
             });
+        }
+
+        private void BuildRows(List<LicensingResource> resources, EntityIndex index)
+        {
+            var identities = _recordCountService.ResolveIdentities(resources.Select(r => r.ResourceId), index);
+            _rows = new List<TableStorageRow>(resources.Count);
+            foreach (var resource in resources)
+            {
+                TableIdentity id;
+                identities.TryGetValue(resource.ResourceId.ToLowerInvariant(), out id);
+                _rows.Add(new TableStorageRow
+                {
+                    TableName = resource.ResourceId,
+                    LogicalName = id != null ? id.Logical : null,
+                    DisplayName = id != null ? id.Display : null,
+                    IsCustom = id != null ? id.IsCustom : null,
+                    ConsumedBytes = resource.ConsumedBytes,
+                    RecordCount = null
+                });
+            }
+        }
+
+        // Phase 2: count records in the background and stream each result into the grid.
+        private void StartCounting(EntityIndex index)
+        {
+            _countError = null;
+            _countApplied = 0;
+            _countingDone = false;
+            _countQueue = new ConcurrentQueue<KeyValuePair<string, long>>();
+
+            var resourceIds = _rows.Select(r => r.TableName).ToList();
+            var service = Service;
+
+            _drainTimer = new Timer { Interval = 150 };
+            _drainTimer.Tick += DrainCounts;
+            _drainTimer.Start();
+            lblTotals.Text = "Counting records… 0 counted";
+
+            Task.Run(() =>
+            {
+                try
+                {
+                    _recordCountService.GetRecordCounts(service, resourceIds, index,
+                        (key, count) => _countQueue.Enqueue(new KeyValuePair<string, long>(key, count)));
+                }
+                catch (Exception ex)
+                {
+                    _countError = ex.Message;
+                    LogError("Record count retrieval failed: " + ex);
+                }
+                finally
+                {
+                    _countingDone = true;
+                }
+            });
+        }
+
+        private void StopCounting()
+        {
+            if (_drainTimer != null)
+            {
+                _drainTimer.Stop();
+                _drainTimer.Dispose();
+                _drainTimer = null;
+            }
+            _countingDone = true;
+            _countQueue = null;
+        }
+
+        private void DrainCounts(object sender, EventArgs e)
+        {
+            var queue = _countQueue;
+            if (queue == null) return;
+
+            int applied = 0;
+            KeyValuePair<string, long> item;
+            while (applied < 1000 && queue.TryDequeue(out item))
+            {
+                ApplyCount(item.Key, item.Value);
+                applied++;
+                _countApplied++;
+            }
+
+            if (_countingDone && queue.IsEmpty)
+            {
+                if (_drainTimer != null) { _drainTimer.Stop(); _drainTimer.Dispose(); _drainTimer = null; }
+                UpdateTotals();
+                if (!string.IsNullOrEmpty(_countError))
+                {
+                    MessageBox.Show(
+                        "Storage loaded, but some record counts could not be read from Dataverse:\n\n" +
+                        _countError +
+                        "\n\nThis usually means the connected identity lacks a required privilege.",
+                        "Record counts unavailable", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            }
+            else if (applied > 0)
+            {
+                lblTotals.Text = "Counting records… " + _countApplied.ToString("N0") + " counted";
+            }
+        }
+
+        private void ApplyCount(string key, long count)
+        {
+            TableStorageRow row;
+            if (!_modelByKey.TryGetValue(key, out row)) return;
+            row.RecordCount = count;
+
+            DataGridViewRow gridRow;
+            if (_gridRowByKey.TryGetValue(key, out gridRow))
+            {
+                gridRow.Cells[ColRecords].Value = count.ToString("N0");
+                gridRow.Cells[ColBytesPerRecord].Value = row.BytesPerRecord.HasValue ? row.BytesPerRecord.Value.ToString("N0") : "";
+                gridRow.Cells[ColPredicted].Value = StorageMath.FormatSize(row.PredictedBytes);
+            }
         }
 
         private void RenderRows()
@@ -468,6 +552,13 @@ namespace DataverseStoragePredictor
 
             _visibleRows = query.ToList();
 
+            _modelByKey = new Dictionary<string, TableStorageRow>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in _rows)
+            {
+                if (!string.IsNullOrEmpty(row.TableName)) _modelByKey[row.TableName.ToLowerInvariant()] = row;
+            }
+            _gridRowByKey = new Dictionary<string, DataGridViewRow>(StringComparer.OrdinalIgnoreCase);
+
             gridTables.CellValueChanged -= gridTables_CellValueChanged;
             gridTables.Rows.Clear();
             foreach (var row in _visibleRows)
@@ -480,6 +571,10 @@ namespace DataverseStoragePredictor
                     row.ProjectedRecords.HasValue ? row.ProjectedRecords.Value.ToString("N0") : "",
                     StorageMath.FormatSize(row.PredictedBytes));
                 gridTables.Rows[index].Tag = row;
+                if (!string.IsNullOrEmpty(row.TableName))
+                {
+                    _gridRowByKey[row.TableName.ToLowerInvariant()] = gridTables.Rows[index];
+                }
             }
             gridTables.CellValueChanged += gridTables_CellValueChanged;
             UpdateTotals();
@@ -623,6 +718,7 @@ namespace DataverseStoragePredictor
 
         private void MyPluginControl_OnCloseTool(object sender, EventArgs e)
         {
+            StopCounting();
             SettingsManager.Instance.Save(GetType(), mySettings);
         }
 

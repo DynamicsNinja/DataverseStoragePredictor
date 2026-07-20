@@ -11,24 +11,7 @@ using System.Threading.Tasks;
 
 namespace DataverseStoragePredictor.Services
 {
-    /// <summary>Per-table facts keyed by resourceId (lowercased): count, custom flag, logical &amp; display names.</summary>
-    public class TableCountInfo
-    {
-        public Dictionary<string, long> Counts { get; set; }
-        public Dictionary<string, bool> IsCustom { get; set; }
-        public Dictionary<string, string> LogicalName { get; set; }
-        public Dictionary<string, string> DisplayName { get; set; }
-
-        public TableCountInfo()
-        {
-            Counts = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-            IsCustom = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-            LogicalName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            DisplayName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        }
-    }
-
-    /// <summary>Lightweight entity index (logical names + custom flags) loaded once per run.</summary>
+    /// <summary>Lightweight entity index (logical names, custom flags, display names) loaded once per run.</summary>
     public class EntityIndex
     {
         public HashSet<string> ValidNames { get; set; }
@@ -43,13 +26,21 @@ namespace DataverseStoragePredictor.Services
         }
     }
 
+    /// <summary>Resolved identity of a licensing resourceId: its entity logical/display name and custom flag.</summary>
+    public class TableIdentity
+    {
+        public string Logical { get; set; }
+        public string Display { get; set; }
+        public bool? IsCustom { get; set; }
+    }
+
     public class RecordCountService
     {
         private const int BatchSize = 100;
         private const int MaxParallelism = 8;
 
         /// <summary>
-        /// Loads only LogicalName + IsCustomEntity for every entity via RetrieveMetadataChanges.
+        /// Loads LogicalName + IsCustomEntity + DisplayName for every entity via RetrieveMetadataChanges.
         /// Far lighter than RetrieveAllEntities, and safe to run in parallel with the licensing call.
         /// </summary>
         public EntityIndex LoadEntityIndex(IOrganizationService service)
@@ -75,16 +66,40 @@ namespace DataverseStoragePredictor.Services
             return index;
         }
 
+        /// <summary>Maps each resourceId (lowercased) to its entity identity, without counting anything.</summary>
+        public Dictionary<string, TableIdentity> ResolveIdentities(IEnumerable<string> resourceIds, EntityIndex index)
+        {
+            var map = new Dictionary<string, TableIdentity>(StringComparer.OrdinalIgnoreCase);
+            foreach (var resourceId in resourceIds)
+            {
+                if (string.IsNullOrEmpty(resourceId)) continue;
+                var key = resourceId.ToLowerInvariant();
+                if (map.ContainsKey(key)) continue;
+
+                var identity = new TableIdentity();
+                if (index != null)
+                {
+                    var logical = ResolveLogicalName(resourceId, index.ValidNames);
+                    if (logical != null)
+                    {
+                        identity.Logical = logical;
+                        bool custom;
+                        if (index.IsCustomByLogical.TryGetValue(logical, out custom)) identity.IsCustom = custom;
+                        string display;
+                        if (index.DisplayByLogical.TryGetValue(logical, out display)) identity.Display = display;
+                    }
+                }
+                map[key] = identity;
+            }
+            return map;
+        }
+
         /// <summary>
-        /// Returns record counts keyed by the original resourceId (lowercased).
-        ///
-        /// The licensing API reports physical table names (e.g. "AnnotationBase", "sys_columns").
-        /// Entity metadata tells us up front which of those are real Dataverse entities, so we only
-        /// send countable names to the batched RetrieveTotalRecordCount API (which faults for the
-        /// WHOLE batch if any single name is invalid). Entities the snapshot doesn't cover
-        /// (userquery, stringmap, ...) get an exact live count. Non-entities are skipped.
+        /// Counts records for each resourceId, invoking <paramref name="onCount"/> (keyed by lowercased
+        /// resourceId) as each count is resolved, so the UI can populate progressively.
         /// </summary>
-        public TableCountInfo GetRecordCounts(IOrganizationService service, IEnumerable<string> resourceIds, EntityIndex index)
+        public void GetRecordCounts(IOrganizationService service, IEnumerable<string> resourceIds,
+            EntityIndex index, Action<string, long> onCount)
         {
             var distinct = resourceIds
                 .Where(r => !string.IsNullOrEmpty(r))
@@ -93,83 +108,72 @@ namespace DataverseStoragePredictor.Services
 
             if (index == null)
             {
-                // Metadata unavailable (e.g. missing privilege): fall back to isolated per-table probing.
-                return PerTableFallback(service, distinct);
+                PerTableFallback(service, distinct, onCount);
+                return;
             }
-            var validNames = index.ValidNames;
-            var isCustomByLogical = index.IsCustomByLogical;
 
-            // resourceId -> entity logical name (only real entities survive)
-            var resourceToLogical = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            // logical name -> the resourceId keys (lowercased) that map to it
+            var logicalToResources = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
             foreach (var resourceId in distinct)
             {
-                var logical = ResolveLogicalName(resourceId, validNames);
-                if (logical != null) resourceToLogical[resourceId] = logical;
+                var logical = ResolveLogicalName(resourceId, index.ValidNames);
+                if (logical == null) continue;
+                List<string> keys;
+                if (!logicalToResources.TryGetValue(logical, out keys))
+                {
+                    keys = new List<string>();
+                    logicalToResources[logical] = keys;
+                }
+                keys.Add(resourceId.ToLowerInvariant());
             }
 
-            var logicals = resourceToLogical.Values
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
+            var logicals = logicalToResources.Keys.ToList();
+            var reported = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
 
-            // Batched snapshot counts over valid entities only, batches run in parallel.
-            var counts = new ConcurrentDictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            Action<string, long> reportLogical = (logical, value) =>
+            {
+                if (!reported.TryAdd(logical, true)) return;
+                List<string> keys;
+                if (!logicalToResources.TryGetValue(logical, out keys)) return;
+                foreach (var key in keys)
+                {
+                    if (onCount != null) onCount(key, value);
+                }
+            };
+
+            var options = new ParallelOptions { MaxDegreeOfParallelism = MaxParallelism };
+
+            // Snapshot counts, batched, in parallel.
             var batches = new List<string[]>();
             for (int i = 0; i < logicals.Count; i += BatchSize)
             {
                 batches.Add(logicals.Skip(i).Take(BatchSize).ToArray());
             }
-            Parallel.ForEach(batches, new ParallelOptions { MaxDegreeOfParallelism = MaxParallelism },
-                batch => CountBatch(service, batch, counts));
+            Parallel.ForEach(batches, options, batch => CountBatch(service, batch, reportLogical));
 
             // Entities the snapshot didn't return -> exact live count, in parallel.
-            var missing = logicals.Where(n => !counts.ContainsKey(n)).ToList();
-            var live = new ConcurrentDictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-            Parallel.ForEach(missing, new ParallelOptions { MaxDegreeOfParallelism = MaxParallelism }, name =>
+            var missing = logicals.Where(l => !reported.ContainsKey(l)).ToList();
+            Parallel.ForEach(missing, options, logical =>
             {
                 try
                 {
                     long value;
-                    if (TryLiveCount(service, name, out value)) live[name] = value;
+                    if (TryLiveCount(service, logical, out value)) reportLogical(logical, value);
                 }
                 catch
                 {
-                    // Not readable (privilege) or not queryable: leave blank.
+                    // Not readable or not queryable: leave blank.
                 }
             });
-
-            var result = new TableCountInfo();
-            foreach (var pair in resourceToLogical)
-            {
-                var key = pair.Key.ToLowerInvariant();
-                var logical = pair.Value;
-
-                long value;
-                if (counts.TryGetValue(logical, out value) || live.TryGetValue(logical, out value))
-                {
-                    result.Counts[key] = value;
-                }
-                bool custom;
-                if (isCustomByLogical.TryGetValue(logical, out custom))
-                {
-                    result.IsCustom[key] = custom;
-                }
-                result.LogicalName[key] = logical;
-                string display;
-                if (index.DisplayByLogical.TryGetValue(logical, out display))
-                {
-                    result.DisplayName[key] = display;
-                }
-            }
-            return result;
         }
 
-        private static void CountBatch(IOrganizationService service, string[] batch, ConcurrentDictionary<string, long> counts)
+        private static void CountBatch(IOrganizationService service, string[] batch, Action<string, long> reportLogical)
         {
             try
             {
                 var response = (RetrieveTotalRecordCountResponse)service.Execute(
                     new RetrieveTotalRecordCountRequest { EntityNames = batch });
-                Absorb(response, counts);
+                Report(response, reportLogical);
             }
             catch
             {
@@ -180,7 +184,7 @@ namespace DataverseStoragePredictor.Services
                     {
                         var response = (RetrieveTotalRecordCountResponse)service.Execute(
                             new RetrieveTotalRecordCountRequest { EntityNames = new[] { name } });
-                        Absorb(response, counts);
+                        Report(response, reportLogical);
                     }
                     catch
                     {
@@ -190,23 +194,25 @@ namespace DataverseStoragePredictor.Services
             }
         }
 
-        private static void Absorb(RetrieveTotalRecordCountResponse response, ConcurrentDictionary<string, long> counts)
+        private static void Report(RetrieveTotalRecordCountResponse response, Action<string, long> reportLogical)
         {
             var collection = response.EntityRecordCountCollection;
             if (collection == null) return;
             foreach (var kvp in collection)
             {
-                if (kvp.Value >= 0) counts[kvp.Key] = kvp.Value;
+                if (kvp.Value >= 0) reportLogical(kvp.Key, kvp.Value);
             }
         }
 
-        /// <summary>Used when entity metadata cannot be read: probe every resource individually.
-        /// Custom/OOB classification is unavailable on this path.</summary>
-        private static TableCountInfo PerTableFallback(IOrganizationService service, List<string> resourceIds)
+        /// <summary>Used when entity metadata cannot be read: probe every resource individually.</summary>
+        private static void PerTableFallback(IOrganizationService service, List<string> resourceIds, Action<string, long> onCount)
         {
-            var counts = new ConcurrentDictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-            Parallel.ForEach(resourceIds, new ParallelOptions { MaxDegreeOfParallelism = MaxParallelism }, resourceId =>
+            var reported = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            var options = new ParallelOptions { MaxDegreeOfParallelism = MaxParallelism };
+
+            Parallel.ForEach(resourceIds, options, resourceId =>
             {
+                var key = resourceId.ToLowerInvariant();
                 foreach (var candidate in CandidateNames(resourceId))
                 {
                     try
@@ -216,7 +222,7 @@ namespace DataverseStoragePredictor.Services
                         var collection = response.EntityRecordCountCollection;
                         if (collection != null && collection.ContainsKey(candidate) && collection[candidate] >= 0)
                         {
-                            counts[resourceId.ToLowerInvariant()] = collection[candidate];
+                            if (reported.TryAdd(key, true) && onCount != null) onCount(key, collection[candidate]);
                             return;
                         }
                     }
@@ -227,16 +233,13 @@ namespace DataverseStoragePredictor.Services
                         long live;
                         if (TryLiveCount(service, candidate, out live))
                         {
-                            counts[resourceId.ToLowerInvariant()] = live;
+                            if (reported.TryAdd(key, true) && onCount != null) onCount(key, live);
                             return;
                         }
                     }
                     catch { }
                 }
             });
-            var info = new TableCountInfo();
-            foreach (var kvp in counts) info.Counts[kvp.Key] = kvp.Value;
-            return info;
         }
 
         private static bool TryLiveCount(IOrganizationService service, string entityName, out long count)
@@ -262,6 +265,7 @@ namespace DataverseStoragePredictor.Services
             {
                 return resourceId.ToLowerInvariant();
             }
+            // Physical base tables carry a trailing "Base" (AnnotationBase -> annotation).
             if (resourceId.EndsWith("Base", StringComparison.Ordinal) && resourceId.Length > 4)
             {
                 var stripped = resourceId.Substring(0, resourceId.Length - 4);
