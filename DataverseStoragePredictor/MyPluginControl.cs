@@ -22,7 +22,14 @@ namespace DataverseStoragePredictor
         private readonly LicensingApiClient _licensingClient = new LicensingApiClient();
         private readonly RecordCountService _recordCountService = new RecordCountService();
         private List<TableStorageRow> _rows = new List<TableStorageRow>();
+        private List<TableStorageRow> _visibleRows = new List<TableStorageRow>();
         private string _countWarning;
+        private string _filterText = "";
+        private ToolStripTextBox _search;
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
+        private const int EM_SETCUEBANNER = 0x1501;
 
         private const int ColTable = 0;
         private const int ColRecords = 1;
@@ -128,6 +135,19 @@ namespace DataverseStoragePredictor
                 item.Padding = new Padding(6, 2, 6, 2);
             }
             tsbClose.Alignment = ToolStripItemAlignment.Right;
+
+            // Search / filter box
+            toolStripMenu.Items.Add(new ToolStripSeparator());
+            toolStripMenu.Items.Add(new ToolStripLabel("Filter:"));
+            _search = new ToolStripTextBox("tstSearch") { AutoSize = false, Width = 220 };
+            _search.TextChanged += (s, e) =>
+            {
+                _filterText = _search.Text ?? "";
+                RenderRows();
+            };
+            _search.TextBox.HandleCreated += (s, e) =>
+                SendMessage(_search.TextBox.Handle, EM_SETCUEBANNER, (IntPtr)1, "Search tables…");
+            toolStripMenu.Items.Add(_search);
 
             // Totals strip
             statusStrip.BackColor = StripBack;
@@ -265,9 +285,16 @@ namespace DataverseStoragePredictor
 
         private void RenderRows()
         {
+            var filter = (_filterText ?? "").Trim();
+            _visibleRows = string.IsNullOrEmpty(filter)
+                ? new List<TableStorageRow>(_rows)
+                : _rows.Where(r => !string.IsNullOrEmpty(r.TableName) &&
+                        r.TableName.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0)
+                    .ToList();
+
             gridTables.CellValueChanged -= gridTables_CellValueChanged;
             gridTables.Rows.Clear();
-            foreach (var row in _rows)
+            foreach (var row in _visibleRows)
             {
                 var index = gridTables.Rows.Add(
                     row.TableName,
@@ -351,10 +378,16 @@ namespace DataverseStoragePredictor
 
         private void UpdateTotals()
         {
-            double currentTotal = _rows.Sum(r => r.ConsumedBytes);
-            double predictedTotal = _rows.Sum(r => r.PredictedBytes ?? r.ConsumedBytes);
+            double currentTotal = _visibleRows.Sum(r => r.ConsumedBytes);
+            double predictedTotal = _visibleRows.Sum(r => r.PredictedBytes ?? r.ConsumedBytes);
             double delta = predictedTotal - currentTotal;
-            lblTotals.Text = string.Format("Current: {0}   |   Predicted: {1}   |   Delta: {2}{3}",
+
+            var scope = _visibleRows.Count == _rows.Count
+                ? string.Format("{0} tables", _rows.Count)
+                : string.Format("{0} of {1} tables", _visibleRows.Count, _rows.Count);
+
+            lblTotals.Text = string.Format("{0}   |   Current: {1}   |   Predicted: {2}   |   Delta: {3}{4}",
+                scope,
                 StorageMath.FormatSize(currentTotal),
                 StorageMath.FormatSize(predictedTotal),
                 delta >= 0 ? "+" : "-",
@@ -363,9 +396,9 @@ namespace DataverseStoragePredictor
 
         private void tsbExport_Click(object sender, EventArgs e)
         {
-            if (_rows.Count == 0)
+            if (_visibleRows.Count == 0)
             {
-                MessageBox.Show("Nothing to export. Load data first.", "Export CSV",
+                MessageBox.Show("Nothing to export. Load data first (or clear the filter).", "Export CSV",
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
@@ -378,7 +411,7 @@ namespace DataverseStoragePredictor
                 if (dialog.ShowDialog() != DialogResult.OK) return;
                 var sb = new StringBuilder();
                 sb.AppendLine("Table,Records,ConsumedBytes,BytesPerRecord,ProjectedRecords,PredictedBytes");
-                foreach (var row in _rows)
+                foreach (var row in _visibleRows)
                 {
                     sb.AppendLine(string.Join(",",
                         row.TableName,
