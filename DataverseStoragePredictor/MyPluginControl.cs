@@ -342,7 +342,7 @@ namespace DataverseStoragePredictor
                         {
                             _licensingToken = null;
                             MessageBox.Show(
-                                args.Error.Message + "\n\nClick Load Data again to paste a fresh token.",
+                                args.Error.Message + "\n\nClick Load Data again to sign in and get a fresh token.",
                                 "Token rejected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         }
                         else
