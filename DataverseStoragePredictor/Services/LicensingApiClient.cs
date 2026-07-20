@@ -15,7 +15,6 @@ namespace DataverseStoragePredictor.Services
 
     public class LicensingApiClient
     {
-        private const int PageSize = 100;
         private static readonly HttpClient Http = CreateClient();
 
         private static HttpClient CreateClient()
@@ -27,6 +26,7 @@ namespace DataverseStoragePredictor.Services
         public List<LicensingResource> GetDatabaseResources(string accessToken, Guid tenantId, string environmentId)
         {
             var all = new List<LicensingResource>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             int skip = 0;
 
             while (true)
@@ -55,9 +55,20 @@ namespace DataverseStoragePredictor.Services
                 }
 
                 var page = ParsePage(body);
-                all.AddRange(page);
+                if (page.Count == 0) break;
 
-                if (page.Count < PageSize) break;
+                int added = 0;
+                foreach (var resource in page)
+                {
+                    if (seen.Add(resource.ResourceId))
+                    {
+                        all.Add(resource);
+                        added++;
+                    }
+                }
+
+                // Stop if the API returned nothing new (e.g. it ignored skip) or a safety cap is hit.
+                if (added == 0 || all.Count > 50000) break;
                 skip += page.Count;
             }
 
