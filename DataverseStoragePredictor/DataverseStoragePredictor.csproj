@@ -248,6 +248,7 @@
     <Compile Include="Models\StorageMath.cs" />
     <Compile Include="Models\TableStorageRow.cs" />
     <Compile Include="Services\LicensingApiClient.cs" />
+    <Compile Include="Services\RecordCountService.cs" />
     <Compile Include="Services\LicensingTokenProvider.cs" />
     <Compile Include="MyPlugin.cs" />
     <Compile Include="MyPluginControl.cs">
