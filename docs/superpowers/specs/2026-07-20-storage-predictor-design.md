@@ -18,11 +18,9 @@ Show, per Dataverse table, actual database storage consumed vs. total record cou
 
 ## Authentication (licensing API)
 
-- MSAL.NET (`Microsoft.Identity.Client`), interactive browser login.
-- Scope: `https://licensing.powerplatform.microsoft.com/.default`.
-- Client ID: `065d9450-1e87-434e-ac2f-69af271549ed` (first-party Power Platform admin client observed in a real token), public-client flow with `http://localhost` redirect. If that client refuses interactive redemption, fall back to the well-known Azure CLI public client `04b07795-8ddb-461a-bbee-02f9e1bf7b46`.
-- Authority: `https://login.microsoftonline.com/{tenantId}`.
-- In-memory token cache; silent acquisition first, interactive on failure. On 401 from the API, clear cache and prompt sign-in again.
+- User pastes a bearer token captured from PPAC browser dev tools (Capacity page → Network → request to `licensing.powerplatform.microsoft.com` → Authorization header). A dialog prompts for it on first load; "Bearer " prefix and surrounding quotes are stripped automatically.
+- Token is held in memory only for the session. On 401/403 from the API the stored token is cleared and the user is told to reload with a fresh one.
+- MSAL interactive login was implemented and abandoned: the licensing API (resource `1c2909a7-6432-4263-a70d-929a3c1f9ee5`) only issues/accepts tokens for preauthorized first-party apps (PPAC `065d9450-...`, which allows no native redirect URIs). Verified empirically 2026-07-20: Azure CLI client token → HTTP 403; Dataverse sample client token → HTTP 403; PowerApps client → AADSTS65002 at sign-in; PPAC client → AADSTS50011 (redirect mismatch).
 
 ## Computation
 

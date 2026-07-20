@@ -41,9 +41,11 @@ namespace DataverseStoragePredictor.Services
                 var response = Http.SendAsync(request).GetAwaiter().GetResult();
                 var body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
 
-                if (response.StatusCode == HttpStatusCode.Unauthorized)
+                if (response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden)
                 {
-                    throw new UnauthorizedAccessException("Licensing API returned 401 Unauthorized.");
+                    throw new UnauthorizedAccessException(string.Format(
+                        "Licensing API rejected the token ({0}). It may be expired or issued for the wrong app/audience.",
+                        (int)response.StatusCode));
                 }
                 if (!response.IsSuccessStatusCode)
                 {

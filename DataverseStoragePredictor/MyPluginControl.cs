@@ -16,7 +16,7 @@ namespace DataverseStoragePredictor
     public partial class MyPluginControl : PluginControlBase
     {
         private Settings mySettings;
-        private readonly LicensingTokenProvider _tokenProvider = new LicensingTokenProvider();
+        private string _licensingToken;
         private readonly LicensingApiClient _licensingClient = new LicensingApiClient();
         private readonly RecordCountService _recordCountService = new RecordCountService();
         private List<TableStorageRow> _rows = new List<TableStorageRow>();
@@ -92,23 +92,25 @@ namespace DataverseStoragePredictor
             var tenantId = detail.TenantId;
             var environmentId = detail.EnvironmentId;
 
+            if (string.IsNullOrEmpty(_licensingToken))
+            {
+                using (var capture = new TokenCaptureForm())
+                {
+                    if (capture.ShowDialog(this) != DialogResult.OK || string.IsNullOrEmpty(capture.CapturedToken))
+                    {
+                        return;
+                    }
+                    _licensingToken = capture.CapturedToken;
+                }
+            }
+            var token = _licensingToken;
+
             WorkAsync(new WorkAsyncInfo
             {
-                Message = "Signing in and loading storage data...",
+                Message = "Loading storage data...",
                 Work = (worker, args) =>
                 {
-                    var token = _tokenProvider.GetToken(tenantId);
-                    List<LicensingResource> resources;
-                    try
-                    {
-                        resources = _licensingClient.GetDatabaseResources(token, tenantId, environmentId);
-                    }
-                    catch (UnauthorizedAccessException)
-                    {
-                        _tokenProvider.Reset();
-                        token = _tokenProvider.GetToken(tenantId);
-                        resources = _licensingClient.GetDatabaseResources(token, tenantId, environmentId);
-                    }
+                    var resources = _licensingClient.GetDatabaseResources(token, tenantId, environmentId);
 
                     worker.ReportProgress(50, "Counting records...");
                     var counts = _recordCountService.GetRecordCounts(
@@ -134,7 +136,18 @@ namespace DataverseStoragePredictor
                     if (args.Error != null)
                     {
                         LogError(args.Error.ToString());
-                        MessageBox.Show(args.Error.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        if (args.Error is UnauthorizedAccessException ||
+                            args.Error.InnerException is UnauthorizedAccessException)
+                        {
+                            _licensingToken = null;
+                            MessageBox.Show(
+                                args.Error.Message + "\n\nClick Load Data again to paste a fresh token.",
+                                "Token rejected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        }
+                        else
+                        {
+                            MessageBox.Show(args.Error.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        }
                         return;
                     }
                     _rows = (List<TableStorageRow>)args.Result;
