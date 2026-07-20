@@ -28,7 +28,9 @@ namespace DataverseStoragePredictor
         private string _filterText = "";
         private ToolStripTextBox _search;
         private ToolStripButton _btnZeroRecords;
+        private ToolStripButton _btnNonZeroRecords;
         private ToolStripButton _btnZeroSize;
+        private ToolStripButton _btnNonZeroSize;
         private ToolStripButton _btnCustom;
         private ToolStripButton _btnOob;
         private bool _suppressToggle;
@@ -157,12 +159,18 @@ namespace DataverseStoragePredictor
 
             // Quick-filter toggles
             toolStripMenu.Items.Add(new ToolStripSeparator());
-            _btnZeroRecords = NewToggle("Count 0", "Show only tables with 0 records", (s, e) => RenderRows());
-            _btnZeroSize = NewToggle("Size 0", "Show only tables using 0 storage", (s, e) => RenderRows());
-            _btnCustom = NewToggle("Custom", "Show only custom tables", OnCategoryToggle);
-            _btnOob = NewToggle("OOB", "Show only out-of-box (standard) tables", OnCategoryToggle);
+            _btnZeroRecords = NewToggle("Count 0", "Show only tables with 0 records", OnExclusiveToggle);
+            _btnNonZeroRecords = NewToggle("Count >0", "Show only tables with records", OnExclusiveToggle);
+            _btnZeroSize = NewToggle("Size 0", "Show only tables using 0 storage", OnExclusiveToggle);
+            _btnNonZeroSize = NewToggle("Size >0", "Show only tables using storage", OnExclusiveToggle);
+            _btnCustom = NewToggle("Custom", "Show only custom tables", OnExclusiveToggle);
+            _btnOob = NewToggle("OOB", "Show only out-of-box (standard) tables", OnExclusiveToggle);
             toolStripMenu.Items.Add(_btnZeroRecords);
+            toolStripMenu.Items.Add(_btnNonZeroRecords);
+            toolStripMenu.Items.Add(new ToolStripSeparator());
             toolStripMenu.Items.Add(_btnZeroSize);
+            toolStripMenu.Items.Add(_btnNonZeroSize);
+            toolStripMenu.Items.Add(new ToolStripSeparator());
             toolStripMenu.Items.Add(_btnCustom);
             toolStripMenu.Items.Add(_btnOob);
 
@@ -186,14 +194,32 @@ namespace DataverseStoragePredictor
             return button;
         }
 
-        private void OnCategoryToggle(object sender, EventArgs e)
+        private void OnExclusiveToggle(object sender, EventArgs e)
         {
             if (_suppressToggle) return;
-            _suppressToggle = true;
-            if (ReferenceEquals(sender, _btnCustom) && _btnCustom.Checked) _btnOob.Checked = false;
-            if (ReferenceEquals(sender, _btnOob) && _btnOob.Checked) _btnCustom.Checked = false;
-            _suppressToggle = false;
+            var button = sender as ToolStripButton;
+            if (button != null && button.Checked)
+            {
+                var sibling = Sibling(button);
+                if (sibling != null)
+                {
+                    _suppressToggle = true;
+                    sibling.Checked = false;
+                    _suppressToggle = false;
+                }
+            }
             RenderRows();
+        }
+
+        private ToolStripButton Sibling(ToolStripButton button)
+        {
+            if (button == _btnZeroRecords) return _btnNonZeroRecords;
+            if (button == _btnNonZeroRecords) return _btnZeroRecords;
+            if (button == _btnZeroSize) return _btnNonZeroSize;
+            if (button == _btnNonZeroSize) return _btnZeroSize;
+            if (button == _btnCustom) return _btnOob;
+            if (button == _btnOob) return _btnCustom;
+            return null;
         }
 
         private static void SetDoubleBuffered(DataGridView grid)
@@ -354,9 +380,17 @@ namespace DataverseStoragePredictor
             {
                 query = query.Where(r => r.RecordCount == 0);
             }
+            if (_btnNonZeroRecords != null && _btnNonZeroRecords.Checked)
+            {
+                query = query.Where(r => r.RecordCount.HasValue && r.RecordCount.Value != 0);
+            }
             if (_btnZeroSize != null && _btnZeroSize.Checked)
             {
                 query = query.Where(r => r.ConsumedBytes == 0);
+            }
+            if (_btnNonZeroSize != null && _btnNonZeroSize.Checked)
+            {
+                query = query.Where(r => r.ConsumedBytes != 0);
             }
             if (_btnCustom != null && _btnCustom.Checked)
             {

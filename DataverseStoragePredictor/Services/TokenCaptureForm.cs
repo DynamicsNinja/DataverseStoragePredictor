@@ -65,7 +65,14 @@ namespace DataverseStoragePredictor.Services
                 var userDataFolder = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "DataverseStoragePredictor", "WebView2");
-                var env = await CoreWebView2Environment.CreateAsync(null, userDataFolder);
+
+                // Reuse the Windows/Entra account already signed in on this device (device SSO via PRT),
+                // and persist cookies in the user-data folder, so the user isn't prompted every time.
+                var options = new CoreWebView2EnvironmentOptions
+                {
+                    AllowSingleSignOnUsingOSPrimaryAccount = true
+                };
+                var env = await CoreWebView2Environment.CreateAsync(null, userDataFolder, options);
                 await _web.EnsureCoreWebView2Async(env);
 
                 _web.CoreWebView2.AddWebResourceRequestedFilter(
