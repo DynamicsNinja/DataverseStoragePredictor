@@ -33,6 +33,7 @@ namespace DataverseStoragePredictor
         {
             InitializeComponent();
             SetupGridColumns();
+            gridTables.SortCompare += gridTables_SortCompare;
         }
 
         private void SetupGridColumns()
@@ -195,6 +196,44 @@ namespace DataverseStoragePredictor
             }
             gridTables.CellValueChanged += gridTables_CellValueChanged;
             UpdateTotals();
+        }
+
+        private void gridTables_SortCompare(object sender, DataGridViewSortCompareEventArgs e)
+        {
+            var a = gridTables.Rows[e.RowIndex1].Tag as TableStorageRow;
+            var b = gridTables.Rows[e.RowIndex2].Tag as TableStorageRow;
+            if (a == null || b == null) return;
+
+            switch (e.Column.Index)
+            {
+                case ColRecords: e.SortResult = CompareNullableLong(a.RecordCount, b.RecordCount); break;
+                case ColConsumed: e.SortResult = a.ConsumedBytes.CompareTo(b.ConsumedBytes); break;
+                case ColBytesPerRecord: e.SortResult = CompareNullableDouble(a.BytesPerRecord, b.BytesPerRecord); break;
+                case ColProjected: e.SortResult = CompareNullableLong(a.ProjectedRecords, b.ProjectedRecords); break;
+                case ColPredicted: e.SortResult = CompareNullableDouble(a.PredictedBytes, b.PredictedBytes); break;
+                default:
+                    e.SortResult = string.Compare(
+                        Convert.ToString(a.TableName), Convert.ToString(b.TableName),
+                        StringComparison.OrdinalIgnoreCase);
+                    break;
+            }
+            e.Handled = true;
+        }
+
+        private static int CompareNullableLong(long? a, long? b)
+        {
+            if (a == b) return 0;
+            if (a == null) return -1;
+            if (b == null) return 1;
+            return a.Value.CompareTo(b.Value);
+        }
+
+        private static int CompareNullableDouble(double? a, double? b)
+        {
+            if (a == null && b == null) return 0;
+            if (a == null) return -1;
+            if (b == null) return 1;
+            return a.Value.CompareTo(b.Value);
         }
 
         private void gridTables_CellValidating(object sender, DataGridViewCellValidatingEventArgs e)
