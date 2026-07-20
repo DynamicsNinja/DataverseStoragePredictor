@@ -76,10 +76,11 @@ namespace DataverseStoragePredictor.Services
                 var resourceId = (string)item["resourceId"];
                 if (string.IsNullOrEmpty(resourceId)) continue;
                 var consumed = item["consumed"];
+                // The licensing API reports "consumed" in megabytes; convert to bytes.
                 result.Add(new LicensingResource
                 {
                     ResourceId = resourceId,
-                    ConsumedBytes = consumed == null ? 0d : (double)consumed
+                    ConsumedBytes = consumed == null ? 0d : (double)consumed * 1048576d
                 });
             }
             return result;
