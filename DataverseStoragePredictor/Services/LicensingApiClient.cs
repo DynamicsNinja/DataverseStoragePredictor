@@ -18,8 +18,9 @@ namespace DataverseStoragePredictor.Services
 
     public class LicensingApiClient
     {
-        private const int WaveSize = 8;
+        private const int WaveSize = 4;
         private const int SafetyCap = 50000;
+        private const int MaxRetries = 6;
         private static readonly HttpClient Http = CreateClient();
 
         private static HttpClient CreateClient()
@@ -92,26 +93,56 @@ namespace DataverseStoragePredictor.Services
                 "https://licensing.powerplatform.microsoft.com/v2.0/tenants/{0}/entitlements/Database/environments/{1}/resources?skip={2}&filter=contains(resourceId,%27%27)&orderby=consumed%20desc",
                 tenantId, environmentId, skip);
 
-            var request = new HttpRequestMessage(HttpMethod.Get, url);
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-
-            var response = Http.SendAsync(request).GetAwaiter().GetResult();
-            var body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-
-            if (response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden)
+            for (int attempt = 0; ; attempt++)
             {
-                throw new UnauthorizedAccessException(string.Format(
-                    "Licensing API rejected the token ({0}). It may be expired or issued for the wrong app/audience.",
-                    (int)response.StatusCode));
-            }
-            if (!response.IsSuccessStatusCode)
-            {
-                var snippet = body != null && body.Length > 300 ? body.Substring(0, 300) : body;
-                throw new Exception(string.Format("Licensing API error {0} ({1}): {2}",
-                    (int)response.StatusCode, response.ReasonPhrase, snippet));
-            }
+                // A request message can't be reused across sends, so build a fresh one each attempt.
+                var request = new HttpRequestMessage(HttpMethod.Get, url);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
 
-            return ParsePage(body);
+                var response = Http.SendAsync(request).GetAwaiter().GetResult();
+                var body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+
+                if (response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden)
+                {
+                    throw new UnauthorizedAccessException(string.Format(
+                        "Licensing API rejected the token ({0}). It may be expired or issued for the wrong app/audience.",
+                        (int)response.StatusCode));
+                }
+
+                // Back off and retry on throttling / transient service errors.
+                if ((response.StatusCode == (HttpStatusCode)429 || response.StatusCode == HttpStatusCode.ServiceUnavailable)
+                    && attempt < MaxRetries)
+                {
+                    System.Threading.Thread.Sleep(GetRetryDelay(response, attempt));
+                    continue;
+                }
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    var snippet = body != null && body.Length > 300 ? body.Substring(0, 300) : body;
+                    throw new Exception(string.Format("Licensing API error {0} ({1}): {2}",
+                        (int)response.StatusCode, response.ReasonPhrase, snippet));
+                }
+
+                return ParsePage(body);
+            }
+        }
+
+        private static TimeSpan GetRetryDelay(HttpResponseMessage response, int attempt)
+        {
+            var retryAfter = response.Headers.RetryAfter;
+            if (retryAfter != null)
+            {
+                if (retryAfter.Delta.HasValue && retryAfter.Delta.Value > TimeSpan.Zero) return retryAfter.Delta.Value;
+                if (retryAfter.Date.HasValue)
+                {
+                    var delta = retryAfter.Date.Value - DateTimeOffset.UtcNow;
+                    if (delta > TimeSpan.Zero) return delta;
+                }
+            }
+            // Exponential backoff: 1, 2, 4, 8, 16 … capped at 30s.
+            var seconds = Math.Min(30d, Math.Pow(2, attempt));
+            return TimeSpan.FromSeconds(seconds);
         }
 
         private static List<LicensingResource> ParsePage(string json)
