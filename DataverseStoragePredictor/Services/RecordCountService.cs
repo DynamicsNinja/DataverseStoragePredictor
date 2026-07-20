@@ -12,7 +12,12 @@ namespace DataverseStoragePredictor.Services
     {
         private const int BatchSize = 100;
 
-        public Dictionary<string, long> GetRecordCounts(IOrganizationService service, IEnumerable<string> logicalNames)
+        /// <summary>
+        /// Returns record counts keyed by the original resourceId (lowercased). The licensing API
+        /// reports physical table names (e.g. "AnnotationBase", "span_invoiceBase"), so each id is
+        /// resolved to an entity logical name before counting.
+        /// </summary>
+        public Dictionary<string, long> GetRecordCounts(IOrganizationService service, IEnumerable<string> resourceIds)
         {
             var metadataRequest = new RetrieveAllEntitiesRequest
             {
@@ -24,24 +29,59 @@ namespace DataverseStoragePredictor.Services
                 metadataResponse.EntityMetadata.Select(m => m.LogicalName),
                 StringComparer.OrdinalIgnoreCase);
 
-            var wanted = logicalNames
-                .Where(n => !string.IsNullOrEmpty(n) && validNames.Contains(n))
-                .Select(n => n.ToLowerInvariant())
-                .Distinct()
-                .ToList();
-
-            var counts = new Dictionary<string, long>();
-            for (int i = 0; i < wanted.Count; i += BatchSize)
+            // resourceId (lowercased) -> entity logical name
+            var resourceToLogical = new Dictionary<string, string>();
+            foreach (var resourceId in resourceIds)
             {
-                var batch = wanted.Skip(i).Take(BatchSize).ToArray();
+                if (string.IsNullOrEmpty(resourceId)) continue;
+                var key = resourceId.ToLowerInvariant();
+                if (resourceToLogical.ContainsKey(key)) continue;
+                var logical = ResolveLogicalName(resourceId, validNames);
+                if (logical != null) resourceToLogical[key] = logical;
+            }
+
+            var logicals = resourceToLogical.Values.Distinct().ToList();
+
+            var countByLogical = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < logicals.Count; i += BatchSize)
+            {
+                var batch = logicals.Skip(i).Take(BatchSize).ToArray();
                 var request = new RetrieveTotalRecordCountRequest { EntityNames = batch };
                 var response = (RetrieveTotalRecordCountResponse)service.Execute(request);
                 foreach (var kvp in response.EntityRecordCountCollection)
                 {
-                    counts[kvp.Key.ToLowerInvariant()] = kvp.Value;
+                    countByLogical[kvp.Key] = kvp.Value;
+                }
+            }
+
+            var counts = new Dictionary<string, long>();
+            foreach (var pair in resourceToLogical)
+            {
+                long value;
+                if (countByLogical.TryGetValue(pair.Value, out value))
+                {
+                    counts[pair.Key] = value;
                 }
             }
             return counts;
+        }
+
+        private static string ResolveLogicalName(string resourceId, HashSet<string> validNames)
+        {
+            if (validNames.Contains(resourceId))
+            {
+                return resourceId.ToLowerInvariant();
+            }
+            // Physical base tables carry a trailing "Base" (AnnotationBase -> annotation).
+            if (resourceId.EndsWith("Base", StringComparison.Ordinal) && resourceId.Length > 4)
+            {
+                var stripped = resourceId.Substring(0, resourceId.Length - 4);
+                if (validNames.Contains(stripped))
+                {
+                    return stripped.ToLowerInvariant();
+                }
+            }
+            return null;
         }
     }
 }
