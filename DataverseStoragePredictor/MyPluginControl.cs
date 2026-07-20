@@ -266,7 +266,7 @@ namespace DataverseStoragePredictor
             var token = _tokenStore.GetValidToken();
             if (string.IsNullOrEmpty(token))
             {
-                using (var capture = new TokenCaptureForm())
+                using (var capture = new TokenCaptureForm(environmentId))
                 {
                     capture.ShowDialog(this);
                     token = capture.CapturedToken;

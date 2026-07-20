@@ -15,11 +15,14 @@ namespace DataverseStoragePredictor.Services
     /// </summary>
     public class TokenCaptureForm : Form
     {
-        private const string StartUrl = "https://admin.powerplatform.microsoft.com/resources/capacity";
+        // Per-environment Dataverse consumption page; loading it fires the licensing "resources" call.
+        private const string EnvViewUrlFormat =
+            "https://admin.powerplatform.microsoft.com/billing/licenses/Dataverse/environmentview/{0}";
         private const string LicensingFilter = "https://licensing.powerplatform.microsoft.com/*";
 
         private const int SilentTimeoutMs = 12000;
 
+        private readonly string _startUrl;
         private readonly WebView2 _web;
         private readonly Label _status;
         private Timer _revealTimer;
@@ -27,8 +30,9 @@ namespace DataverseStoragePredictor.Services
 
         public string CapturedToken { get; private set; }
 
-        public TokenCaptureForm()
+        public TokenCaptureForm(string environmentId)
         {
+            _startUrl = string.Format(EnvViewUrlFormat, environmentId);
             Text = "Sign in to Power Platform admin center";
             Width = 1100;
             Height = 820;
@@ -94,7 +98,7 @@ namespace DataverseStoragePredictor.Services
                     catch { }
                 };
 
-                _web.CoreWebView2.Navigate(StartUrl);
+                _web.CoreWebView2.Navigate(_startUrl);
 
                 // Safety net: if nothing captured and no login shown within the timeout, reveal.
                 _revealTimer = new Timer { Interval = SilentTimeoutMs };
