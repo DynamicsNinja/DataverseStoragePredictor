@@ -35,6 +35,7 @@ namespace DataverseStoragePredictor
         private ConcurrentQueue<KeyValuePair<string, long>> _liveResourceQueue;
         private Timer _drainTimer;
         private volatile bool _sizesDone, _snapshotDone, _snapshotApplied, _liveStarted, _liveDone;
+        private volatile bool _authFailed;
         private string _sizeError, _countError;
         private string _filterText = "";
         private ToolStripTextBox _search;
@@ -357,32 +358,33 @@ namespace DataverseStoragePredictor
 
             StopStreaming();
 
-            // Load entity metadata (fast), then stream sizes into the grid page-by-page while
-            // record counts are fetched in bulk in the background.
-            WorkAsync(new WorkAsyncInfo
+            // Everything runs in the background (no blocking spinner): the grid stays visible and
+            // fills as metadata, sizes, and counts arrive.
+            _index = null;
+            _rows = new List<TableStorageRow>();
+            RenderRows();
+            lblTotals.Text = "Loading metadata…";
+
+            var service = Service;
+            Task.Run(() =>
             {
-                Message = "Loading metadata...",
-                Work = (worker, args) =>
+                EntityIndex index = null;
+                try { index = _recordCountService.LoadEntityIndex(service); }
+                catch (Exception metaEx) { LogWarning("Entity metadata load failed: " + metaEx.Message); }
+                var loaded = index;
+                UiInvoke(() =>
                 {
-                    EntityIndex index = null;
-                    try { index = _recordCountService.LoadEntityIndex(Service); }
-                    catch (Exception metaEx) { LogWarning("Entity metadata load failed: " + metaEx.Message); }
-                    args.Result = index;
-                },
-                PostWorkCallBack = (args) =>
-                {
-                    if (args.Error != null)
-                    {
-                        LogError(args.Error.ToString());
-                        MessageBox.Show(args.Error.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                        return;
-                    }
-                    _index = (EntityIndex)args.Result;
-                    _rows = new List<TableStorageRow>();
-                    RenderRows();
+                    _index = loaded;
                     StartStreaming(token, tenantId, environmentId);
-                }
+                });
             });
+        }
+
+        private void UiInvoke(Action action)
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            try { BeginInvoke(action); }
+            catch { /* control closing */ }
         }
 
         private void StartStreaming(string token, Guid tenantId, string environmentId)
@@ -396,6 +398,7 @@ namespace DataverseStoragePredictor
             _snapshotByLogical = null;
             _rowsByLogical = new Dictionary<string, List<TableStorageRow>>(StringComparer.OrdinalIgnoreCase);
             _sizesDone = _snapshotDone = _snapshotApplied = _liveStarted = _liveDone = false;
+            _authFailed = false;
             _sizeError = _countError = null;
 
             lblTotals.Text = "Loading…";
@@ -408,6 +411,7 @@ namespace DataverseStoragePredictor
                     _licensingClient.GetDatabaseResources(token, tenantId, environmentId,
                         page => { var q = _pageQueue; if (q != null) q.Enqueue(page); });
                 }
+                catch (UnauthorizedAccessException uex) { _sizeError = uex.Message; _authFailed = true; }
                 catch (Exception ex) { _sizeError = ex.Message; LogError("Size fetch failed: " + ex); }
                 finally { _sizesDone = true; }
             });
@@ -487,12 +491,23 @@ namespace DataverseStoragePredictor
             {
                 if (_drainTimer != null) { _drainTimer.Stop(); _drainTimer.Dispose(); _drainTimer = null; }
                 UpdateTotals();
-                var problem = _sizeError ?? _countError;
-                if (!string.IsNullOrEmpty(problem))
+                if (_authFailed)
                 {
+                    _tokenStore.Clear();
                     MessageBox.Show(
-                        "Loaded with some issues:\n\n" + problem,
-                        "Partial load", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        (_sizeError ?? "The licensing token was rejected.") +
+                        "\n\nClick Load Data again to sign in and get a fresh token.",
+                        "Token rejected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                else
+                {
+                    var problem = _sizeError ?? _countError;
+                    if (!string.IsNullOrEmpty(problem))
+                    {
+                        MessageBox.Show(
+                            "Loaded with some issues:\n\n" + problem,
+                            "Partial load", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
                 }
             }
             else
