@@ -268,13 +268,18 @@ namespace DataverseStoragePredictor
             {
                 using (var capture = new TokenCaptureForm())
                 {
-                    if (capture.ShowDialog(this) != DialogResult.OK || string.IsNullOrEmpty(capture.CapturedToken))
-                    {
-                        return;
-                    }
+                    capture.ShowDialog(this);
                     token = capture.CapturedToken;
-                    _tokenStore.Save(token);
                 }
+                if (string.IsNullOrEmpty(token))
+                {
+                    MessageBox.Show(
+                        "Sign-in did not return a token. If a sign-in window appeared, please complete it; " +
+                        "otherwise click Load Data to try again.",
+                        "Sign-in", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+                _tokenStore.Save(token);
             }
 
             WorkAsync(new WorkAsyncInfo

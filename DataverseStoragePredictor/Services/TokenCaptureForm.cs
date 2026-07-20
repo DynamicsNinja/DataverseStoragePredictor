@@ -1,6 +1,7 @@
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 using System;
+using System.Drawing;
 using System.IO;
 using System.Windows.Forms;
 
@@ -31,11 +32,11 @@ namespace DataverseStoragePredictor.Services
             Text = "Sign in to Power Platform admin center";
             Width = 1100;
             Height = 820;
-            StartPosition = FormStartPosition.CenterParent;
 
-            // Start hidden: attempt a silent capture using the persisted session, and only
-            // become visible if an interactive sign-in is actually required.
-            Opacity = 0;
+            // Start off-screen (not transparent) so WebView2 still renders and can capture the
+            // token silently from the persisted session; only move on-screen if a login is needed.
+            StartPosition = FormStartPosition.Manual;
+            Location = new Point(-32000, -32000);
             ShowInTaskbar = false;
 
             var top = new Panel { Dock = DockStyle.Top, Height = 60 };
@@ -114,8 +115,10 @@ namespace DataverseStoragePredictor.Services
             if (_revealed) return;
             _revealed = true;
             if (_revealTimer != null) { _revealTimer.Stop(); _revealTimer.Dispose(); _revealTimer = null; }
+
+            var area = Screen.PrimaryScreen.WorkingArea;
+            Location = new Point(area.X + (area.Width - Width) / 2, area.Y + (area.Height - Height) / 2);
             ShowInTaskbar = true;
-            Opacity = 1;
             BringToFront();
             Activate();
         }
