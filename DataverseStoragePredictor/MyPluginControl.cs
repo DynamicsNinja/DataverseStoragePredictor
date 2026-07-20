@@ -26,6 +26,11 @@ namespace DataverseStoragePredictor
         private string _countWarning;
         private string _filterText = "";
         private ToolStripTextBox _search;
+        private ToolStripButton _btnZeroRecords;
+        private ToolStripButton _btnZeroSize;
+        private ToolStripButton _btnCustom;
+        private ToolStripButton _btnOob;
+        private bool _suppressToggle;
 
         [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
         private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
@@ -149,12 +154,45 @@ namespace DataverseStoragePredictor
                 SendMessage(_search.TextBox.Handle, EM_SETCUEBANNER, (IntPtr)1, "Search tables…");
             toolStripMenu.Items.Add(_search);
 
+            // Quick-filter toggles
+            toolStripMenu.Items.Add(new ToolStripSeparator());
+            _btnZeroRecords = NewToggle("Count 0", "Show only tables with 0 records", (s, e) => RenderRows());
+            _btnZeroSize = NewToggle("Size 0", "Show only tables using 0 storage", (s, e) => RenderRows());
+            _btnCustom = NewToggle("Custom", "Show only custom tables", OnCategoryToggle);
+            _btnOob = NewToggle("OOB", "Show only out-of-box (standard) tables", OnCategoryToggle);
+            toolStripMenu.Items.Add(_btnZeroRecords);
+            toolStripMenu.Items.Add(_btnZeroSize);
+            toolStripMenu.Items.Add(_btnCustom);
+            toolStripMenu.Items.Add(_btnOob);
+
             // Totals strip
             statusStrip.BackColor = StripBack;
             statusStrip.SizingGrip = false;
             statusStrip.Font = new Font("Segoe UI Semibold", 9F);
             lblTotals.ForeColor = Color.FromArgb(60, 60, 65);
             lblTotals.Padding = new Padding(6, 0, 0, 0);
+        }
+
+        private static ToolStripButton NewToggle(string text, string tooltip, EventHandler onChanged)
+        {
+            var button = new ToolStripButton(text)
+            {
+                CheckOnClick = true,
+                DisplayStyle = ToolStripItemDisplayStyle.Text,
+                ToolTipText = tooltip
+            };
+            button.CheckedChanged += onChanged;
+            return button;
+        }
+
+        private void OnCategoryToggle(object sender, EventArgs e)
+        {
+            if (_suppressToggle) return;
+            _suppressToggle = true;
+            if (ReferenceEquals(sender, _btnCustom) && _btnCustom.Checked) _btnOob.Checked = false;
+            if (ReferenceEquals(sender, _btnOob) && _btnOob.Checked) _btnCustom.Checked = false;
+            _suppressToggle = false;
+            RenderRows();
         }
 
         private static void SetDoubleBuffered(DataGridView grid)
@@ -220,15 +258,15 @@ namespace DataverseStoragePredictor
 
                     worker.ReportProgress(50, "Counting records...");
                     _countWarning = null;
-                    Dictionary<string, long> counts;
+                    TableCountInfo info;
                     try
                     {
-                        counts = _recordCountService.GetRecordCounts(
+                        info = _recordCountService.GetRecordCounts(
                             Service, resources.Select(r => r.ResourceId));
                     }
                     catch (Exception countEx)
                     {
-                        counts = new Dictionary<string, long>();
+                        info = new TableCountInfo();
                         _countWarning = countEx.Message;
                         LogError("Record count retrieval failed: " + countEx);
                     }
@@ -236,13 +274,17 @@ namespace DataverseStoragePredictor
                     var rows = new List<TableStorageRow>();
                     foreach (var resource in resources)
                     {
+                        var key = resource.ResourceId.ToLowerInvariant();
                         long count;
-                        var hasCount = counts.TryGetValue(resource.ResourceId.ToLowerInvariant(), out count);
+                        var hasCount = info.Counts.TryGetValue(key, out count);
+                        bool custom;
+                        var hasCustom = info.IsCustom.TryGetValue(key, out custom);
                         rows.Add(new TableStorageRow
                         {
                             TableName = resource.ResourceId,
                             ConsumedBytes = resource.ConsumedBytes,
-                            RecordCount = hasCount ? (long?)count : null
+                            RecordCount = hasCount ? (long?)count : null,
+                            IsCustom = hasCustom ? (bool?)custom : null
                         });
                     }
                     args.Result = rows;
@@ -286,11 +328,31 @@ namespace DataverseStoragePredictor
         private void RenderRows()
         {
             var filter = (_filterText ?? "").Trim();
-            _visibleRows = string.IsNullOrEmpty(filter)
-                ? new List<TableStorageRow>(_rows)
-                : _rows.Where(r => !string.IsNullOrEmpty(r.TableName) &&
-                        r.TableName.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0)
-                    .ToList();
+            IEnumerable<TableStorageRow> query = _rows;
+
+            if (!string.IsNullOrEmpty(filter))
+            {
+                query = query.Where(r => !string.IsNullOrEmpty(r.TableName) &&
+                    r.TableName.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0);
+            }
+            if (_btnZeroRecords != null && _btnZeroRecords.Checked)
+            {
+                query = query.Where(r => r.RecordCount == 0);
+            }
+            if (_btnZeroSize != null && _btnZeroSize.Checked)
+            {
+                query = query.Where(r => r.ConsumedBytes == 0);
+            }
+            if (_btnCustom != null && _btnCustom.Checked)
+            {
+                query = query.Where(r => r.IsCustom == true);
+            }
+            if (_btnOob != null && _btnOob.Checked)
+            {
+                query = query.Where(r => r.IsCustom == false);
+            }
+
+            _visibleRows = query.ToList();
 
             gridTables.CellValueChanged -= gridTables_CellValueChanged;
             gridTables.Rows.Clear();
