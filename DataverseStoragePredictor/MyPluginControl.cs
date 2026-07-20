@@ -1,14 +1,13 @@
-﻿using McTools.Xrm.Connection;
+using McTools.Xrm.Connection;
+using DataverseStoragePredictor.Models;
+using DataverseStoragePredictor.Services;
 using Microsoft.Xrm.Sdk;
-using Microsoft.Xrm.Sdk.Query;
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
-using System.Data;
-using System.Drawing;
+using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Text;
-using System.Threading.Tasks;
 using System.Windows.Forms;
 using XrmToolBox.Extensibility;
 
@@ -17,26 +16,54 @@ namespace DataverseStoragePredictor
     public partial class MyPluginControl : PluginControlBase
     {
         private Settings mySettings;
+        private readonly LicensingTokenProvider _tokenProvider = new LicensingTokenProvider();
+        private readonly LicensingApiClient _licensingClient = new LicensingApiClient();
+        private readonly RecordCountService _recordCountService = new RecordCountService();
+        private List<TableStorageRow> _rows = new List<TableStorageRow>();
+
+        private const int ColTable = 0;
+        private const int ColRecords = 1;
+        private const int ColConsumed = 2;
+        private const int ColBytesPerRecord = 3;
+        private const int ColProjected = 4;
+        private const int ColPredicted = 5;
 
         public MyPluginControl()
         {
             InitializeComponent();
+            SetupGridColumns();
+        }
+
+        private void SetupGridColumns()
+        {
+            gridTables.Columns.Clear();
+            gridTables.Columns.Add(NewTextColumn("Table", 220, true));
+            gridTables.Columns.Add(NewTextColumn("Records", 110, true));
+            gridTables.Columns.Add(NewTextColumn("Consumed", 110, true));
+            gridTables.Columns.Add(NewTextColumn("Bytes/record", 110, true));
+            var projected = NewTextColumn("Projected records", 130, false);
+            projected.ReadOnly = false;
+            gridTables.Columns.Add(projected);
+            gridTables.Columns.Add(NewTextColumn("Predicted size", 120, true));
+        }
+
+        private static DataGridViewTextBoxColumn NewTextColumn(string header, int width, bool readOnly)
+        {
+            return new DataGridViewTextBoxColumn
+            {
+                HeaderText = header,
+                Width = width,
+                ReadOnly = readOnly,
+                SortMode = DataGridViewColumnSortMode.Automatic
+            };
         }
 
         private void MyPluginControl_Load(object sender, EventArgs e)
         {
-            ShowInfoNotification("This is a notification that can lead to XrmToolBox repository", new Uri("https://github.com/MscrmTools/XrmToolBox"));
-
-            // Loads or creates the settings for the plugin
             if (!SettingsManager.Instance.TryLoad(GetType(), out mySettings))
             {
                 mySettings = new Settings();
-
                 LogWarning("Settings not found => a new settings file has been created!");
-            }
-            else
-            {
-                LogInfo("Settings found and loaded");
             }
         }
 
@@ -45,58 +72,178 @@ namespace DataverseStoragePredictor
             CloseTool();
         }
 
-        private void tsbSample_Click(object sender, EventArgs e)
+        private void tsbLoad_Click(object sender, EventArgs e)
         {
-            // The ExecuteMethod method handles connecting to an
-            // organization if XrmToolBox is not yet connected
-            ExecuteMethod(GetAccounts);
+            ExecuteMethod(LoadData);
         }
 
-        private void GetAccounts()
+        private void LoadData()
         {
+            var detail = ConnectionDetail;
+            if (detail == null || detail.TenantId == Guid.Empty || string.IsNullOrEmpty(detail.EnvironmentId))
+            {
+                MessageBox.Show(
+                    "Tenant Id / Environment Id are not available on this connection. " +
+                    "Reconnect using a modern (OAuth) connection so XrmToolBox can resolve them.",
+                    "Missing connection info", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            var tenantId = detail.TenantId;
+            var environmentId = detail.EnvironmentId;
+
             WorkAsync(new WorkAsyncInfo
             {
-                Message = "Getting accounts",
+                Message = "Signing in and loading storage data...",
                 Work = (worker, args) =>
                 {
-                    args.Result = Service.RetrieveMultiple(new QueryExpression("account")
+                    var token = _tokenProvider.GetToken(tenantId);
+                    List<LicensingResource> resources;
+                    try
                     {
-                        TopCount = 50
-                    });
+                        resources = _licensingClient.GetDatabaseResources(token, tenantId, environmentId);
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        _tokenProvider.Reset();
+                        token = _tokenProvider.GetToken(tenantId);
+                        resources = _licensingClient.GetDatabaseResources(token, tenantId, environmentId);
+                    }
+
+                    worker.ReportProgress(50, "Counting records...");
+                    var counts = _recordCountService.GetRecordCounts(
+                        Service, resources.Select(r => r.ResourceId));
+
+                    var rows = new List<TableStorageRow>();
+                    foreach (var resource in resources)
+                    {
+                        long count;
+                        var hasCount = counts.TryGetValue(resource.ResourceId.ToLowerInvariant(), out count);
+                        rows.Add(new TableStorageRow
+                        {
+                            TableName = resource.ResourceId,
+                            ConsumedBytes = resource.ConsumedBytes,
+                            RecordCount = hasCount ? (long?)count : null
+                        });
+                    }
+                    args.Result = rows;
                 },
+                ProgressChanged = e2 => SetWorkingMessage(e2.UserState as string ?? "Working..."),
                 PostWorkCallBack = (args) =>
                 {
                     if (args.Error != null)
                     {
-                        MessageBox.Show(args.Error.ToString(), "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        LogError(args.Error.ToString());
+                        MessageBox.Show(args.Error.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        return;
                     }
-                    var result = args.Result as EntityCollection;
-                    if (result != null)
-                    {
-                        MessageBox.Show($"Found {result.Entities.Count} accounts");
-                    }
+                    _rows = (List<TableStorageRow>)args.Result;
+                    RenderRows();
                 }
             });
         }
 
-        /// <summary>
-        /// This event occurs when the plugin is closed
-        /// </summary>
-        /// <param name="sender"></param>
-        /// <param name="e"></param>
+        private void RenderRows()
+        {
+            gridTables.CellValueChanged -= gridTables_CellValueChanged;
+            gridTables.Rows.Clear();
+            foreach (var row in _rows)
+            {
+                var index = gridTables.Rows.Add(
+                    row.TableName,
+                    row.RecordCount.HasValue ? row.RecordCount.Value.ToString("N0") : "",
+                    StorageMath.FormatSize(row.ConsumedBytes),
+                    row.BytesPerRecord.HasValue ? row.BytesPerRecord.Value.ToString("N0") : "",
+                    row.ProjectedRecords.HasValue ? row.ProjectedRecords.Value.ToString("N0") : "",
+                    StorageMath.FormatSize(row.PredictedBytes));
+                gridTables.Rows[index].Tag = row;
+            }
+            gridTables.CellValueChanged += gridTables_CellValueChanged;
+            UpdateTotals();
+        }
+
+        private void gridTables_CellValidating(object sender, DataGridViewCellValidatingEventArgs e)
+        {
+            if (e.ColumnIndex != ColProjected) return;
+            var text = Convert.ToString(e.FormattedValue).Replace(",", "").Trim();
+            if (text.Length == 0) return;
+            long value;
+            if (!long.TryParse(text, out value) || value < 0)
+            {
+                MessageBox.Show("Projected records must be a non-negative whole number.",
+                    "Invalid value", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                e.Cancel = true;
+            }
+        }
+
+        private void gridTables_CellValueChanged(object sender, DataGridViewCellEventArgs e)
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex != ColProjected) return;
+            var gridRow = gridTables.Rows[e.RowIndex];
+            var row = gridRow.Tag as TableStorageRow;
+            if (row == null) return;
+
+            var text = Convert.ToString(gridRow.Cells[ColProjected].Value ?? "").Replace(",", "").Trim();
+            long value;
+            row.ProjectedRecords = long.TryParse(text, out value) ? (long?)value : null;
+
+            gridRow.Cells[ColPredicted].Value = StorageMath.FormatSize(row.PredictedBytes);
+            UpdateTotals();
+        }
+
+        private void UpdateTotals()
+        {
+            double currentTotal = _rows.Sum(r => r.ConsumedBytes);
+            double predictedTotal = _rows.Sum(r => r.PredictedBytes ?? r.ConsumedBytes);
+            double delta = predictedTotal - currentTotal;
+            lblTotals.Text = string.Format("Current: {0}   |   Predicted: {1}   |   Delta: {2}{3}",
+                StorageMath.FormatSize(currentTotal),
+                StorageMath.FormatSize(predictedTotal),
+                delta >= 0 ? "+" : "-",
+                StorageMath.FormatSize(Math.Abs(delta)));
+        }
+
+        private void tsbExport_Click(object sender, EventArgs e)
+        {
+            if (_rows.Count == 0)
+            {
+                MessageBox.Show("Nothing to export. Load data first.", "Export CSV",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            using (var dialog = new SaveFileDialog
+            {
+                Filter = "CSV files (*.csv)|*.csv",
+                FileName = "dataverse-storage-prediction.csv"
+            })
+            {
+                if (dialog.ShowDialog() != DialogResult.OK) return;
+                var sb = new StringBuilder();
+                sb.AppendLine("Table,Records,ConsumedBytes,BytesPerRecord,ProjectedRecords,PredictedBytes");
+                foreach (var row in _rows)
+                {
+                    sb.AppendLine(string.Join(",",
+                        row.TableName,
+                        row.RecordCount.HasValue ? row.RecordCount.Value.ToString(CultureInfo.InvariantCulture) : "",
+                        row.ConsumedBytes.ToString("F0", CultureInfo.InvariantCulture),
+                        row.BytesPerRecord.HasValue ? row.BytesPerRecord.Value.ToString("F2", CultureInfo.InvariantCulture) : "",
+                        row.ProjectedRecords.HasValue ? row.ProjectedRecords.Value.ToString(CultureInfo.InvariantCulture) : "",
+                        row.PredictedBytes.HasValue ? row.PredictedBytes.Value.ToString("F0", CultureInfo.InvariantCulture) : ""));
+                }
+                File.WriteAllText(dialog.FileName, sb.ToString(), Encoding.UTF8);
+                MessageBox.Show("Exported to " + dialog.FileName, "Export CSV",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+        }
+
         private void MyPluginControl_OnCloseTool(object sender, EventArgs e)
         {
-            // Before leaving, save the settings
             SettingsManager.Instance.Save(GetType(), mySettings);
         }
 
-        /// <summary>
-        /// This event occurs when the connection has been updated in XrmToolBox
-        /// </summary>
         public override void UpdateConnection(IOrganizationService newService, ConnectionDetail detail, string actionName, object parameter)
         {
             base.UpdateConnection(newService, detail, actionName, parameter);
-
             if (mySettings != null && detail != null)
             {
                 mySettings.LastUsedOrganizationWebappUrl = detail.WebApplicationUrl;
