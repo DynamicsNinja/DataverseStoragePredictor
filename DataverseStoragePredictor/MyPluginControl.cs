@@ -27,11 +27,15 @@ namespace DataverseStoragePredictor
         private List<TableStorageRow> _visibleRows = new List<TableStorageRow>();
         private Dictionary<string, TableStorageRow> _modelByKey = new Dictionary<string, TableStorageRow>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, DataGridViewRow> _gridRowByKey = new Dictionary<string, DataGridViewRow>(StringComparer.OrdinalIgnoreCase);
-        private ConcurrentQueue<KeyValuePair<string, long>> _countQueue;
+        private EntityIndex _index;
+        private ConcurrentQueue<List<LicensingResource>> _pageQueue;
+        private Dictionary<string, long> _snapshotByLogical;
+        private Dictionary<string, List<TableStorageRow>> _rowsByLogical = new Dictionary<string, List<TableStorageRow>>(StringComparer.OrdinalIgnoreCase);
+        private ConcurrentQueue<KeyValuePair<string, long>> _liveLogicalQueue;
+        private ConcurrentQueue<KeyValuePair<string, long>> _liveResourceQueue;
         private Timer _drainTimer;
-        private volatile bool _countingDone;
-        private long _countApplied;
-        private string _countError;
+        private volatile bool _sizesDone, _snapshotDone, _snapshotApplied, _liveStarted, _liveDone;
+        private string _sizeError, _countError;
         private string _filterText = "";
         private ToolStripTextBox _search;
         private ToolStripButton _btnZeroRecords;
@@ -351,112 +355,85 @@ namespace DataverseStoragePredictor
                 _tokenStore.Save(token);
             }
 
-            StopCounting();
+            StopStreaming();
 
-            // Phase 1: fetch the table list (sizes) and entity metadata, then show tables immediately.
+            // Load entity metadata (fast), then stream sizes into the grid page-by-page while
+            // record counts are fetched in bulk in the background.
             WorkAsync(new WorkAsyncInfo
             {
-                Message = "Loading tables...",
+                Message = "Loading metadata...",
                 Work = (worker, args) =>
                 {
-                    List<LicensingResource> resources = null;
                     EntityIndex index = null;
-                    Parallel.Invoke(
-                        () => { resources = _licensingClient.GetDatabaseResources(token, tenantId, environmentId); },
-                        () =>
-                        {
-                            try { index = _recordCountService.LoadEntityIndex(Service); }
-                            catch (Exception metaEx) { LogWarning("Entity metadata load failed: " + metaEx.Message); }
-                        });
-                    args.Result = new object[] { resources, index };
+                    try { index = _recordCountService.LoadEntityIndex(Service); }
+                    catch (Exception metaEx) { LogWarning("Entity metadata load failed: " + metaEx.Message); }
+                    args.Result = index;
                 },
                 PostWorkCallBack = (args) =>
                 {
                     if (args.Error != null)
                     {
                         LogError(args.Error.ToString());
-                        if (args.Error is UnauthorizedAccessException ||
-                            args.Error.InnerException is UnauthorizedAccessException)
-                        {
-                            _tokenStore.Clear();
-                            MessageBox.Show(
-                                args.Error.Message + "\n\nClick Load Data again to sign in and get a fresh token.",
-                                "Token rejected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                        }
-                        else
-                        {
-                            MessageBox.Show(args.Error.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                        }
+                        MessageBox.Show(args.Error.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                         return;
                     }
-
-                    var result = (object[])args.Result;
-                    var resources = (List<LicensingResource>)result[0];
-                    var index = (EntityIndex)result[1];
-
-                    BuildRows(resources, index);
+                    _index = (EntityIndex)args.Result;
+                    _rows = new List<TableStorageRow>();
                     RenderRows();
-                    StartCounting(index);
+                    StartStreaming(token, tenantId, environmentId);
                 }
             });
         }
 
-        private void BuildRows(List<LicensingResource> resources, EntityIndex index)
+        private void StartStreaming(string token, Guid tenantId, string environmentId)
         {
-            var identities = _recordCountService.ResolveIdentities(resources.Select(r => r.ResourceId), index);
-            _rows = new List<TableStorageRow>(resources.Count);
-            foreach (var resource in resources)
-            {
-                TableIdentity id;
-                identities.TryGetValue(resource.ResourceId.ToLowerInvariant(), out id);
-                _rows.Add(new TableStorageRow
-                {
-                    TableName = resource.ResourceId,
-                    LogicalName = id != null ? id.Logical : null,
-                    DisplayName = id != null ? id.Display : null,
-                    IsCustom = id != null ? id.IsCustom : null,
-                    ConsumedBytes = resource.ConsumedBytes,
-                    RecordCount = null
-                });
-            }
-        }
-
-        // Phase 2: count records in the background and stream each result into the grid.
-        private void StartCounting(EntityIndex index)
-        {
-            _countError = null;
-            _countApplied = 0;
-            _countingDone = false;
-            _countQueue = new ConcurrentQueue<KeyValuePair<string, long>>();
-
-            var resourceIds = _rows.Select(r => r.TableName).ToList();
             var service = Service;
+            var index = _index;
 
-            _drainTimer = new Timer { Interval = 150 };
-            _drainTimer.Tick += DrainCounts;
-            _drainTimer.Start();
-            lblTotals.Text = "Counting records… 0 counted";
+            _pageQueue = new ConcurrentQueue<List<LicensingResource>>();
+            _liveLogicalQueue = new ConcurrentQueue<KeyValuePair<string, long>>();
+            _liveResourceQueue = new ConcurrentQueue<KeyValuePair<string, long>>();
+            _snapshotByLogical = null;
+            _rowsByLogical = new Dictionary<string, List<TableStorageRow>>(StringComparer.OrdinalIgnoreCase);
+            _sizesDone = _snapshotDone = _snapshotApplied = _liveStarted = _liveDone = false;
+            _sizeError = _countError = null;
 
+            lblTotals.Text = "Loading…";
+
+            // Stream A: paginated size fetch.
             Task.Run(() =>
             {
                 try
                 {
-                    _recordCountService.GetRecordCounts(service, resourceIds, index,
-                        (key, count) => _countQueue.Enqueue(new KeyValuePair<string, long>(key, count)));
+                    _licensingClient.GetDatabaseResources(token, tenantId, environmentId,
+                        page => { var q = _pageQueue; if (q != null) q.Enqueue(page); });
                 }
-                catch (Exception ex)
-                {
-                    _countError = ex.Message;
-                    LogError("Record count retrieval failed: " + ex);
-                }
-                finally
-                {
-                    _countingDone = true;
-                }
+                catch (Exception ex) { _sizeError = ex.Message; LogError("Size fetch failed: " + ex); }
+                finally { _sizesDone = true; }
             });
+
+            // Stream B: bulk record counts from the snapshot (needs metadata).
+            if (index != null)
+            {
+                Task.Run(() =>
+                {
+                    try { _snapshotByLogical = _recordCountService.BulkSnapshotCounts(service, index.ValidNames); }
+                    catch (Exception ex) { _countError = ex.Message; LogError("Bulk count failed: " + ex); }
+                    finally { _snapshotDone = true; }
+                });
+            }
+            else
+            {
+                _snapshotByLogical = new Dictionary<string, long>();
+                _snapshotDone = true;
+            }
+
+            _drainTimer = new Timer { Interval = 150 };
+            _drainTimer.Tick += StreamTick;
+            _drainTimer.Start();
         }
 
-        private void StopCounting()
+        private void StopStreaming()
         {
             if (_drainTimer != null)
             {
@@ -464,56 +441,214 @@ namespace DataverseStoragePredictor
                 _drainTimer.Dispose();
                 _drainTimer = null;
             }
-            _countingDone = true;
-            _countQueue = null;
+            _pageQueue = null;
+            _liveLogicalQueue = null;
+            _liveResourceQueue = null;
+            _sizesDone = _snapshotDone = _liveDone = true;
         }
 
-        private void DrainCounts(object sender, EventArgs e)
+        private void StreamTick(object sender, EventArgs e)
         {
-            var queue = _countQueue;
-            if (queue == null) return;
-
-            int applied = 0;
-            KeyValuePair<string, long> item;
-            while (applied < 1000 && queue.TryDequeue(out item))
+            // 1. Append newly fetched size pages.
+            var pageQueue = _pageQueue;
+            List<LicensingResource> page;
+            while (pageQueue != null && pageQueue.TryDequeue(out page))
             {
-                ApplyCount(item.Key, item.Value);
-                applied++;
-                _countApplied++;
+                AppendPage(page);
             }
 
-            if (_countingDone && queue.IsEmpty)
+            // 2. Apply the bulk snapshot counts once they are ready.
+            if (_snapshotDone && !_snapshotApplied)
+            {
+                if (_snapshotByLogical == null) _snapshotByLogical = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+                _snapshotApplied = true;
+                ApplySnapshotCounts();
+            }
+
+            // 3. After sizes + snapshot are in, fill the few tables the snapshot missed.
+            if (_sizesDone && _snapshotApplied && !_liveStarted)
+            {
+                StartLiveFallback();
+            }
+
+            // 4. Apply live-count results.
+            KeyValuePair<string, long> kv;
+            var liveLogical = _liveLogicalQueue;
+            while (liveLogical != null && liveLogical.TryDequeue(out kv)) ApplyLogicalCount(kv.Key, kv.Value);
+            var liveResource = _liveResourceQueue;
+            while (liveResource != null && liveResource.TryDequeue(out kv)) SetRowCountByKey(kv.Key, kv.Value);
+
+            // 5. Completion.
+            bool sizesDrained = _sizesDone && (pageQueue == null || pageQueue.IsEmpty);
+            bool countsDrained = _liveDone
+                && (_liveLogicalQueue == null || _liveLogicalQueue.IsEmpty)
+                && (_liveResourceQueue == null || _liveResourceQueue.IsEmpty);
+            if (sizesDrained && _snapshotApplied && countsDrained)
             {
                 if (_drainTimer != null) { _drainTimer.Stop(); _drainTimer.Dispose(); _drainTimer = null; }
                 UpdateTotals();
-                if (!string.IsNullOrEmpty(_countError))
+                var problem = _sizeError ?? _countError;
+                if (!string.IsNullOrEmpty(problem))
                 {
                     MessageBox.Show(
-                        "Storage loaded, but some record counts could not be read from Dataverse:\n\n" +
-                        _countError +
-                        "\n\nThis usually means the connected identity lacks a required privilege.",
-                        "Record counts unavailable", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        "Loaded with some issues:\n\n" + problem,
+                        "Partial load", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
             }
-            else if (applied > 0)
+            else
             {
-                lblTotals.Text = "Counting records… " + _countApplied.ToString("N0") + " counted";
+                lblTotals.Text = "Loaded " + _rows.Count.ToString("N0") + " tables…"
+                    + (_snapshotApplied && _liveDone ? "" : "  (counting)");
             }
         }
 
-        private void ApplyCount(string key, long count)
+        private void StartLiveFallback()
+        {
+            _liveStarted = true;
+            var service = Service;
+
+            if (_index == null)
+            {
+                // No metadata: count each table resource individually.
+                var resourceIds = _rows.Select(r => r.TableName).ToList();
+                Task.Run(() =>
+                {
+                    try
+                    {
+                        _recordCountService.LiveCountsForResources(service, resourceIds,
+                            (key, count) => { var q = _liveResourceQueue; if (q != null) q.Enqueue(new KeyValuePair<string, long>(key, count)); });
+                    }
+                    catch (Exception ex) { if (_countError == null) _countError = ex.Message; }
+                    finally { _liveDone = true; }
+                });
+                return;
+            }
+
+            var missing = _rowsByLogical.Keys
+                .Where(l => _snapshotByLogical == null || !_snapshotByLogical.ContainsKey(l))
+                .ToList();
+            if (missing.Count == 0) { _liveDone = true; return; }
+
+            Task.Run(() =>
+            {
+                try
+                {
+                    _recordCountService.LiveCounts(service, missing,
+                        (logical, count) => { var q = _liveLogicalQueue; if (q != null) q.Enqueue(new KeyValuePair<string, long>(logical, count)); });
+                }
+                catch (Exception ex) { if (_countError == null) _countError = ex.Message; }
+                finally { _liveDone = true; }
+            });
+        }
+
+        private void AppendPage(List<LicensingResource> page)
+        {
+            var identities = _recordCountService.ResolveIdentities(page.Select(r => r.ResourceId), _index);
+            gridTables.CellValueChanged -= gridTables_CellValueChanged;
+            foreach (var resource in page)
+            {
+                var key = resource.ResourceId.ToLowerInvariant();
+                if (_modelByKey.ContainsKey(key)) continue;
+
+                TableIdentity id;
+                identities.TryGetValue(key, out id);
+
+                long? count = null;
+                if (id != null && id.Logical != null && _snapshotByLogical != null)
+                {
+                    long c;
+                    if (_snapshotByLogical.TryGetValue(id.Logical, out c)) count = c;
+                }
+
+                var row = new TableStorageRow
+                {
+                    TableName = resource.ResourceId,
+                    LogicalName = id != null ? id.Logical : null,
+                    DisplayName = id != null ? id.Display : null,
+                    IsCustom = id != null ? id.IsCustom : null,
+                    ConsumedBytes = resource.ConsumedBytes,
+                    RecordCount = count
+                };
+
+                _rows.Add(row);
+                _modelByKey[key] = row;
+                if (row.LogicalName != null)
+                {
+                    List<TableStorageRow> list;
+                    if (!_rowsByLogical.TryGetValue(row.LogicalName, out list))
+                    {
+                        list = new List<TableStorageRow>();
+                        _rowsByLogical[row.LogicalName] = list;
+                    }
+                    list.Add(row);
+                }
+
+                if (PassesFilter(row)) AddGridRow(row);
+            }
+            gridTables.CellValueChanged += gridTables_CellValueChanged;
+            UpdateTotals();
+        }
+
+        private void AddGridRow(TableStorageRow row)
+        {
+            var index = gridTables.Rows.Add(
+                row.Label,
+                row.RecordCount.HasValue ? row.RecordCount.Value.ToString("N0") : "",
+                StorageMath.FormatSize(row.ConsumedBytes),
+                row.BytesPerRecord.HasValue ? row.BytesPerRecord.Value.ToString("N0") : "",
+                row.ProjectedRecords.HasValue ? row.ProjectedRecords.Value.ToString("N0") : "",
+                StorageMath.FormatSize(row.PredictedBytes));
+            gridTables.Rows[index].Tag = row;
+            _gridRowByKey[row.TableName.ToLowerInvariant()] = gridTables.Rows[index];
+        }
+
+        private void ApplySnapshotCounts()
+        {
+            if (_snapshotByLogical == null) return;
+            foreach (var pair in _rowsByLogical)
+            {
+                long count;
+                if (!_snapshotByLogical.TryGetValue(pair.Key, out count)) continue;
+                foreach (var row in pair.Value) SetRowCount(row, count);
+            }
+        }
+
+        private void ApplyLogicalCount(string logical, long count)
+        {
+            List<TableStorageRow> rows;
+            if (!_rowsByLogical.TryGetValue(logical, out rows)) return;
+            foreach (var row in rows) SetRowCount(row, count);
+        }
+
+        private void SetRowCountByKey(string key, long count)
         {
             TableStorageRow row;
-            if (!_modelByKey.TryGetValue(key, out row)) return;
-            row.RecordCount = count;
+            if (_modelByKey.TryGetValue(key, out row)) SetRowCount(row, count);
+        }
 
+        private void SetRowCount(TableStorageRow row, long count)
+        {
+            row.RecordCount = count;
             DataGridViewRow gridRow;
-            if (_gridRowByKey.TryGetValue(key, out gridRow))
+            if (_gridRowByKey.TryGetValue(row.TableName.ToLowerInvariant(), out gridRow))
             {
                 gridRow.Cells[ColRecords].Value = count.ToString("N0");
                 gridRow.Cells[ColBytesPerRecord].Value = row.BytesPerRecord.HasValue ? row.BytesPerRecord.Value.ToString("N0") : "";
                 gridRow.Cells[ColPredicted].Value = StorageMath.FormatSize(row.PredictedBytes);
             }
+        }
+
+        private bool PassesFilter(TableStorageRow r)
+        {
+            var filter = (_filterText ?? "").Trim();
+            if (!string.IsNullOrEmpty(filter) && !Matches(r, filter)) return false;
+            if (_btnZeroRecords != null && _btnZeroRecords.Checked && r.RecordCount != 0) return false;
+            if (_btnNonZeroRecords != null && _btnNonZeroRecords.Checked && !(r.RecordCount.HasValue && r.RecordCount.Value != 0)) return false;
+            if (_btnZeroSize != null && _btnZeroSize.Checked && r.ConsumedBytes != 0) return false;
+            if (_btnNonZeroSize != null && _btnNonZeroSize.Checked && r.ConsumedBytes == 0) return false;
+            if (_btnCustom != null && _btnCustom.Checked && r.IsCustom != true) return false;
+            if (_btnOob != null && _btnOob.Checked && r.IsCustom != false) return false;
+            return true;
         }
 
         private void RenderRows()
@@ -718,7 +853,7 @@ namespace DataverseStoragePredictor
 
         private void MyPluginControl_OnCloseTool(object sender, EventArgs e)
         {
-            StopCounting();
+            StopStreaming();
             SettingsManager.Instance.Save(GetType(), mySettings);
         }
 

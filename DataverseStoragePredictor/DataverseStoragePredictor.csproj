@@ -248,7 +248,9 @@
     </Compile>
     <Compile Include="Services\TokenStore.cs" />
     <Compile Include="MyPlugin.cs" />
-    <Compile Include="MyPluginControl.cs" />
+    <Compile Include="MyPluginControl.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
     <Compile Include="MyPluginControl.designer.cs">
       <DependentUpon>MyPluginControl.cs</DependentUpon>
     </Compile>
@@ -258,12 +260,6 @@
   <ItemGroup>
     <None Include="app.config" />
     <None Include="packages.config" />
-  </ItemGroup>
-  <ItemGroup>
-    <EmbeddedResource Include="Resources\icon_load.png" />
-    <EmbeddedResource Include="Resources\icon_export.png" />
-    <EmbeddedResource Include="Resources\icon_close.png" />
-    <EmbeddedResource Include="Resources\icon_search.png" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
   <PropertyGroup>

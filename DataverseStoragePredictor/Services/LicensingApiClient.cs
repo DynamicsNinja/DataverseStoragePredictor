@@ -32,18 +32,28 @@ namespace DataverseStoragePredictor.Services
         public List<LicensingResource> GetDatabaseResources(string accessToken, Guid tenantId, string environmentId)
         {
             var all = new List<LicensingResource>();
+            GetDatabaseResources(accessToken, tenantId, environmentId, page => all.AddRange(page));
+            return all;
+        }
+
+        /// <summary>Fetches size pages, invoking <paramref name="onPage"/> with each page's new rows
+        /// (ordered largest-consumed first) so the UI can populate progressively.</summary>
+        public void GetDatabaseResources(string accessToken, Guid tenantId, string environmentId,
+            Action<List<LicensingResource>> onPage)
+        {
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int total = 0;
 
             // First page (sequential) tells us the server's page size, which becomes the stride.
             var firstPage = FetchPage(accessToken, tenantId, environmentId, 0);
-            AddNew(firstPage, all, seen);
+            total += Emit(firstPage, seen, onPage);
             var pageSize = firstPage.Count;
-            if (pageSize == 0) return all;
+            if (pageSize == 0) return;
 
             // Remaining pages fetched in parallel waves; dedupe guards against overlap, and we
             // stop as soon as a whole wave adds nothing new (handles the final/partial page).
             int waveStart = pageSize;
-            while (all.Count <= SafetyCap)
+            while (total <= SafetyCap)
             {
                 var skips = Enumerable.Range(0, WaveSize).Select(i => waveStart + i * pageSize).ToList();
                 var pages = new ConcurrentDictionary<int, List<LicensingResource>>();
@@ -56,28 +66,24 @@ namespace DataverseStoragePredictor.Services
                 foreach (var skip in skips)
                 {
                     List<LicensingResource> page;
-                    if (pages.TryGetValue(skip, out page)) waveAdded += AddNew(page, all, seen);
+                    if (pages.TryGetValue(skip, out page)) waveAdded += Emit(page, seen, onPage);
                 }
 
+                total += waveAdded;
                 if (waveAdded == 0) break;
                 waveStart += WaveSize * pageSize;
             }
-
-            return all;
         }
 
-        private static int AddNew(List<LicensingResource> page, List<LicensingResource> all, HashSet<string> seen)
+        private static int Emit(List<LicensingResource> page, HashSet<string> seen, Action<List<LicensingResource>> onPage)
         {
-            int added = 0;
+            var fresh = new List<LicensingResource>(page.Count);
             foreach (var resource in page)
             {
-                if (seen.Add(resource.ResourceId))
-                {
-                    all.Add(resource);
-                    added++;
-                }
+                if (seen.Add(resource.ResourceId)) fresh.Add(resource);
             }
-            return added;
+            if (fresh.Count > 0 && onPage != null) onPage(fresh);
+            return fresh.Count;
         }
 
         private static List<LicensingResource> FetchPage(string accessToken, Guid tenantId, string environmentId, int skip)
