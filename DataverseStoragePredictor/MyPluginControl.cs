@@ -7,6 +7,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Drawing;
+using System.Reflection;
 using System.Text;
 using System.Windows.Forms;
 using XrmToolBox.Extensibility;
@@ -29,35 +31,117 @@ namespace DataverseStoragePredictor
         private const int ColProjected = 4;
         private const int ColPredicted = 5;
 
+        private static readonly Color Accent = Color.FromArgb(0, 120, 212);
+        private static readonly Color HeaderFore = Color.FromArgb(90, 90, 95);
+        private static readonly Color CellFore = Color.FromArgb(32, 32, 32);
+        private static readonly Color AltRow = Color.FromArgb(248, 249, 251);
+        private static readonly Color GridLine = Color.FromArgb(233, 234, 238);
+        private static readonly Color EditableCol = Color.FromArgb(255, 251, 230);
+        private static readonly Color StripBack = Color.FromArgb(245, 246, 248);
+
         public MyPluginControl()
         {
             InitializeComponent();
             SetupGridColumns();
+            StyleUi();
             gridTables.SortCompare += gridTables_SortCompare;
         }
 
         private void SetupGridColumns()
         {
             gridTables.Columns.Clear();
-            gridTables.Columns.Add(NewTextColumn("Table", 220, true));
-            gridTables.Columns.Add(NewTextColumn("Records", 110, true));
-            gridTables.Columns.Add(NewTextColumn("Consumed", 110, true));
-            gridTables.Columns.Add(NewTextColumn("Bytes/record", 110, true));
-            var projected = NewTextColumn("Projected records", 130, false);
-            projected.ReadOnly = false;
+            gridTables.Columns.Add(NewTextColumn("Table", 240, true, false));
+            gridTables.Columns.Add(NewTextColumn("Records", 110, true, true));
+            gridTables.Columns.Add(NewTextColumn("Consumed", 120, true, true));
+            gridTables.Columns.Add(NewTextColumn("Bytes / record", 120, true, true));
+            var projected = NewTextColumn("Projected records", 140, false, true);
+            projected.DefaultCellStyle.BackColor = EditableCol;
+            projected.DefaultCellStyle.SelectionBackColor = Color.FromArgb(255, 244, 200);
+            projected.DefaultCellStyle.SelectionForeColor = CellFore;
             gridTables.Columns.Add(projected);
-            gridTables.Columns.Add(NewTextColumn("Predicted size", 120, true));
+            gridTables.Columns.Add(NewTextColumn("Predicted size", 130, true, true));
+
+            gridTables.Columns[ColTable].AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
+            gridTables.Columns[ColTable].FillWeight = 100;
+            gridTables.Columns[ColTable].MinimumWidth = 180;
         }
 
-        private static DataGridViewTextBoxColumn NewTextColumn(string header, int width, bool readOnly)
+        private static DataGridViewTextBoxColumn NewTextColumn(string header, int width, bool readOnly, bool rightAlign)
         {
-            return new DataGridViewTextBoxColumn
+            var column = new DataGridViewTextBoxColumn
             {
                 HeaderText = header,
                 Width = width,
                 ReadOnly = readOnly,
                 SortMode = DataGridViewColumnSortMode.Automatic
             };
+            var align = rightAlign ? DataGridViewContentAlignment.MiddleRight : DataGridViewContentAlignment.MiddleLeft;
+            column.DefaultCellStyle.Alignment = align;
+            column.HeaderCell.Style.Alignment = align;
+            return column;
+        }
+
+        private void StyleUi()
+        {
+            BackColor = Color.White;
+
+            // Grid
+            gridTables.BackgroundColor = Color.White;
+            gridTables.BorderStyle = BorderStyle.None;
+            gridTables.CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal;
+            gridTables.GridColor = GridLine;
+            gridTables.RowHeadersVisible = false;
+            gridTables.AllowUserToResizeRows = false;
+            gridTables.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
+            gridTables.MultiSelect = false;
+            gridTables.EnableHeadersVisualStyles = false;
+            gridTables.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.Single;
+            gridTables.ColumnHeadersHeight = 40;
+            gridTables.RowTemplate.Height = 30;
+            gridTables.Font = new Font("Segoe UI", 9F);
+
+            gridTables.ColumnHeadersDefaultCellStyle.BackColor = Color.White;
+            gridTables.ColumnHeadersDefaultCellStyle.ForeColor = HeaderFore;
+            gridTables.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI Semibold", 9F);
+            gridTables.ColumnHeadersDefaultCellStyle.Padding = new Padding(8, 0, 8, 0);
+            gridTables.ColumnHeadersDefaultCellStyle.SelectionBackColor = Color.White;
+            gridTables.ColumnHeadersDefaultCellStyle.SelectionForeColor = HeaderFore;
+
+            gridTables.DefaultCellStyle.ForeColor = CellFore;
+            gridTables.DefaultCellStyle.Padding = new Padding(8, 0, 8, 0);
+            gridTables.DefaultCellStyle.SelectionBackColor = Color.FromArgb(225, 240, 253);
+            gridTables.DefaultCellStyle.SelectionForeColor = CellFore;
+            gridTables.AlternatingRowsDefaultCellStyle.BackColor = AltRow;
+            gridTables.AlternatingRowsDefaultCellStyle.SelectionBackColor = Color.FromArgb(225, 240, 253);
+            gridTables.AlternatingRowsDefaultCellStyle.SelectionForeColor = CellFore;
+
+            SetDoubleBuffered(gridTables);
+
+            // Toolbar
+            toolStripMenu.RenderMode = ToolStripRenderMode.System;
+            toolStripMenu.GripStyle = ToolStripGripStyle.Hidden;
+            toolStripMenu.BackColor = Color.White;
+            toolStripMenu.Padding = new Padding(6, 4, 6, 4);
+            toolStripMenu.Font = new Font("Segoe UI", 9F);
+            foreach (ToolStripItem item in toolStripMenu.Items)
+            {
+                item.Padding = new Padding(6, 2, 6, 2);
+            }
+            tsbClose.Alignment = ToolStripItemAlignment.Right;
+
+            // Totals strip
+            statusStrip.BackColor = StripBack;
+            statusStrip.SizingGrip = false;
+            statusStrip.Font = new Font("Segoe UI Semibold", 9F);
+            lblTotals.ForeColor = Color.FromArgb(60, 60, 65);
+            lblTotals.Padding = new Padding(6, 0, 0, 0);
+        }
+
+        private static void SetDoubleBuffered(DataGridView grid)
+        {
+            var property = typeof(DataGridView).GetProperty(
+                "DoubleBuffered", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (property != null) property.SetValue(grid, true, null);
         }
 
         private void MyPluginControl_Load(object sender, EventArgs e)
