@@ -11,16 +11,20 @@ using System.Threading.Tasks;
 
 namespace DataverseStoragePredictor.Services
 {
-    /// <summary>Record counts plus custom/OOB classification, both keyed by resourceId (lowercased).</summary>
+    /// <summary>Per-table facts keyed by resourceId (lowercased): count, custom flag, logical &amp; display names.</summary>
     public class TableCountInfo
     {
         public Dictionary<string, long> Counts { get; set; }
         public Dictionary<string, bool> IsCustom { get; set; }
+        public Dictionary<string, string> LogicalName { get; set; }
+        public Dictionary<string, string> DisplayName { get; set; }
 
         public TableCountInfo()
         {
             Counts = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
             IsCustom = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            LogicalName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            DisplayName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         }
     }
 
@@ -29,11 +33,13 @@ namespace DataverseStoragePredictor.Services
     {
         public HashSet<string> ValidNames { get; set; }
         public Dictionary<string, bool> IsCustomByLogical { get; set; }
+        public Dictionary<string, string> DisplayByLogical { get; set; }
 
         public EntityIndex()
         {
             ValidNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             IsCustomByLogical = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            DisplayByLogical = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         }
     }
 
@@ -50,7 +56,7 @@ namespace DataverseStoragePredictor.Services
         {
             var query = new EntityQueryExpression
             {
-                Properties = new MetadataPropertiesExpression("LogicalName", "IsCustomEntity")
+                Properties = new MetadataPropertiesExpression("LogicalName", "IsCustomEntity", "DisplayName")
             };
             var response = (RetrieveMetadataChangesResponse)service.Execute(
                 new RetrieveMetadataChangesRequest { Query = query });
@@ -60,6 +66,11 @@ namespace DataverseStoragePredictor.Services
             {
                 index.ValidNames.Add(m.LogicalName);
                 index.IsCustomByLogical[m.LogicalName] = m.IsCustomEntity.GetValueOrDefault();
+
+                var label = m.DisplayName != null && m.DisplayName.UserLocalizedLabel != null
+                    ? m.DisplayName.UserLocalizedLabel.Label
+                    : null;
+                if (!string.IsNullOrEmpty(label)) index.DisplayByLogical[m.LogicalName] = label;
             }
             return index;
         }
@@ -100,13 +111,15 @@ namespace DataverseStoragePredictor.Services
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
-            // Batched snapshot counts over valid entities only.
-            var counts = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            // Batched snapshot counts over valid entities only, batches run in parallel.
+            var counts = new ConcurrentDictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            var batches = new List<string[]>();
             for (int i = 0; i < logicals.Count; i += BatchSize)
             {
-                var batch = logicals.Skip(i).Take(BatchSize).ToArray();
-                CountBatch(service, batch, counts);
+                batches.Add(logicals.Skip(i).Take(BatchSize).ToArray());
             }
+            Parallel.ForEach(batches, new ParallelOptions { MaxDegreeOfParallelism = MaxParallelism },
+                batch => CountBatch(service, batch, counts));
 
             // Entities the snapshot didn't return -> exact live count, in parallel.
             var missing = logicals.Where(n => !counts.ContainsKey(n)).ToList();
@@ -128,21 +141,29 @@ namespace DataverseStoragePredictor.Services
             foreach (var pair in resourceToLogical)
             {
                 var key = pair.Key.ToLowerInvariant();
+                var logical = pair.Value;
+
                 long value;
-                if (counts.TryGetValue(pair.Value, out value) || live.TryGetValue(pair.Value, out value))
+                if (counts.TryGetValue(logical, out value) || live.TryGetValue(logical, out value))
                 {
                     result.Counts[key] = value;
                 }
                 bool custom;
-                if (isCustomByLogical.TryGetValue(pair.Value, out custom))
+                if (isCustomByLogical.TryGetValue(logical, out custom))
                 {
                     result.IsCustom[key] = custom;
+                }
+                result.LogicalName[key] = logical;
+                string display;
+                if (index.DisplayByLogical.TryGetValue(logical, out display))
+                {
+                    result.DisplayName[key] = display;
                 }
             }
             return result;
         }
 
-        private static void CountBatch(IOrganizationService service, string[] batch, Dictionary<string, long> counts)
+        private static void CountBatch(IOrganizationService service, string[] batch, ConcurrentDictionary<string, long> counts)
         {
             try
             {
@@ -169,7 +190,7 @@ namespace DataverseStoragePredictor.Services
             }
         }
 
-        private static void Absorb(RetrieveTotalRecordCountResponse response, Dictionary<string, long> counts)
+        private static void Absorb(RetrieveTotalRecordCountResponse response, ConcurrentDictionary<string, long> counts)
         {
             var collection = response.EntityRecordCountCollection;
             if (collection == null) return;

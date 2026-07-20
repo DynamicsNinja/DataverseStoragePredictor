@@ -1,9 +1,12 @@
 using Newtonsoft.Json.Linq;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Threading.Tasks;
 
 namespace DataverseStoragePredictor.Services
 {
@@ -15,11 +18,14 @@ namespace DataverseStoragePredictor.Services
 
     public class LicensingApiClient
     {
+        private const int WaveSize = 8;
+        private const int SafetyCap = 50000;
         private static readonly HttpClient Http = CreateClient();
 
         private static HttpClient CreateClient()
         {
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            ServicePointManager.DefaultConnectionLimit = 24;
             return new HttpClient();
         }
 
@@ -27,52 +33,79 @@ namespace DataverseStoragePredictor.Services
         {
             var all = new List<LicensingResource>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            int skip = 0;
 
-            while (true)
+            // First page (sequential) tells us the server's page size, which becomes the stride.
+            var firstPage = FetchPage(accessToken, tenantId, environmentId, 0);
+            AddNew(firstPage, all, seen);
+            var pageSize = firstPage.Count;
+            if (pageSize == 0) return all;
+
+            // Remaining pages fetched in parallel waves; dedupe guards against overlap, and we
+            // stop as soon as a whole wave adds nothing new (handles the final/partial page).
+            int waveStart = pageSize;
+            while (all.Count <= SafetyCap)
             {
-                var url = string.Format(
-                    "https://licensing.powerplatform.microsoft.com/v2.0/tenants/{0}/entitlements/Database/environments/{1}/resources?skip={2}&filter=contains(resourceId,%27%27)&orderby=consumed%20desc",
-                    tenantId, environmentId, skip);
-
-                var request = new HttpRequestMessage(HttpMethod.Get, url);
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-
-                var response = Http.SendAsync(request).GetAwaiter().GetResult();
-                var body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-
-                if (response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden)
+                var skips = Enumerable.Range(0, WaveSize).Select(i => waveStart + i * pageSize).ToList();
+                var pages = new ConcurrentDictionary<int, List<LicensingResource>>();
+                Parallel.ForEach(skips, new ParallelOptions { MaxDegreeOfParallelism = WaveSize }, skip =>
                 {
-                    throw new UnauthorizedAccessException(string.Format(
-                        "Licensing API rejected the token ({0}). It may be expired or issued for the wrong app/audience.",
-                        (int)response.StatusCode));
-                }
-                if (!response.IsSuccessStatusCode)
+                    pages[skip] = FetchPage(accessToken, tenantId, environmentId, skip);
+                });
+
+                int waveAdded = 0;
+                foreach (var skip in skips)
                 {
-                    var snippet = body != null && body.Length > 300 ? body.Substring(0, 300) : body;
-                    throw new Exception(string.Format("Licensing API error {0} ({1}): {2}",
-                        (int)response.StatusCode, response.ReasonPhrase, snippet));
+                    List<LicensingResource> page;
+                    if (pages.TryGetValue(skip, out page)) waveAdded += AddNew(page, all, seen);
                 }
 
-                var page = ParsePage(body);
-                if (page.Count == 0) break;
-
-                int added = 0;
-                foreach (var resource in page)
-                {
-                    if (seen.Add(resource.ResourceId))
-                    {
-                        all.Add(resource);
-                        added++;
-                    }
-                }
-
-                // Stop if the API returned nothing new (e.g. it ignored skip) or a safety cap is hit.
-                if (added == 0 || all.Count > 50000) break;
-                skip += page.Count;
+                if (waveAdded == 0) break;
+                waveStart += WaveSize * pageSize;
             }
 
             return all;
+        }
+
+        private static int AddNew(List<LicensingResource> page, List<LicensingResource> all, HashSet<string> seen)
+        {
+            int added = 0;
+            foreach (var resource in page)
+            {
+                if (seen.Add(resource.ResourceId))
+                {
+                    all.Add(resource);
+                    added++;
+                }
+            }
+            return added;
+        }
+
+        private static List<LicensingResource> FetchPage(string accessToken, Guid tenantId, string environmentId, int skip)
+        {
+            var url = string.Format(
+                "https://licensing.powerplatform.microsoft.com/v2.0/tenants/{0}/entitlements/Database/environments/{1}/resources?skip={2}&filter=contains(resourceId,%27%27)&orderby=consumed%20desc",
+                tenantId, environmentId, skip);
+
+            var request = new HttpRequestMessage(HttpMethod.Get, url);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+
+            var response = Http.SendAsync(request).GetAwaiter().GetResult();
+            var body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+
+            if (response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden)
+            {
+                throw new UnauthorizedAccessException(string.Format(
+                    "Licensing API rejected the token ({0}). It may be expired or issued for the wrong app/audience.",
+                    (int)response.StatusCode));
+            }
+            if (!response.IsSuccessStatusCode)
+            {
+                var snippet = body != null && body.Length > 300 ? body.Substring(0, 300) : body;
+                throw new Exception(string.Format("Licensing API error {0} ({1}): {2}",
+                    (int)response.StatusCode, response.ReasonPhrase, snippet));
+            }
+
+            return ParsePage(body);
         }
 
         private static List<LicensingResource> ParsePage(string json)

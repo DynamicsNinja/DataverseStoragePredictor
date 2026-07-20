@@ -289,9 +289,15 @@ namespace DataverseStoragePredictor
                         var hasCount = info.Counts.TryGetValue(key, out count);
                         bool custom;
                         var hasCustom = info.IsCustom.TryGetValue(key, out custom);
+                        string logical;
+                        info.LogicalName.TryGetValue(key, out logical);
+                        string display;
+                        info.DisplayName.TryGetValue(key, out display);
                         rows.Add(new TableStorageRow
                         {
                             TableName = resource.ResourceId,
+                            LogicalName = logical,
+                            DisplayName = display,
                             ConsumedBytes = resource.ConsumedBytes,
                             RecordCount = hasCount ? (long?)count : null,
                             IsCustom = hasCustom ? (bool?)custom : null
@@ -342,8 +348,7 @@ namespace DataverseStoragePredictor
 
             if (!string.IsNullOrEmpty(filter))
             {
-                query = query.Where(r => !string.IsNullOrEmpty(r.TableName) &&
-                    r.TableName.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0);
+                query = query.Where(r => Matches(r, filter));
             }
             if (_btnZeroRecords != null && _btnZeroRecords.Checked)
             {
@@ -369,7 +374,7 @@ namespace DataverseStoragePredictor
             foreach (var row in _visibleRows)
             {
                 var index = gridTables.Rows.Add(
-                    row.TableName,
+                    row.Label,
                     row.RecordCount.HasValue ? row.RecordCount.Value.ToString("N0") : "",
                     StorageMath.FormatSize(row.ConsumedBytes),
                     row.BytesPerRecord.HasValue ? row.BytesPerRecord.Value.ToString("N0") : "",
@@ -379,6 +384,12 @@ namespace DataverseStoragePredictor
             }
             gridTables.CellValueChanged += gridTables_CellValueChanged;
             UpdateTotals();
+        }
+
+        private static bool Matches(TableStorageRow r, string filter)
+        {
+            return (r.Label != null && r.Label.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0)
+                || (r.TableName != null && r.TableName.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0);
         }
 
         private void gridTables_SortCompare(object sender, DataGridViewSortCompareEventArgs e)
@@ -396,7 +407,7 @@ namespace DataverseStoragePredictor
                 case ColPredicted: e.SortResult = CompareNullableDouble(a.PredictedBytes, b.PredictedBytes); break;
                 default:
                     e.SortResult = string.Compare(
-                        Convert.ToString(a.TableName), Convert.ToString(b.TableName),
+                        Convert.ToString(a.Label), Convert.ToString(b.Label),
                         StringComparison.OrdinalIgnoreCase);
                     break;
             }
@@ -482,11 +493,13 @@ namespace DataverseStoragePredictor
             {
                 if (dialog.ShowDialog() != DialogResult.OK) return;
                 var sb = new StringBuilder();
-                sb.AppendLine("Table,Records,ConsumedBytes,BytesPerRecord,ProjectedRecords,PredictedBytes");
+                sb.AppendLine("DisplayName,LogicalName,PhysicalName,Records,ConsumedBytes,BytesPerRecord,ProjectedRecords,PredictedBytes");
                 foreach (var row in _visibleRows)
                 {
                     sb.AppendLine(string.Join(",",
-                        row.TableName,
+                        Csv(row.DisplayName),
+                        Csv(row.LogicalName),
+                        Csv(row.TableName),
                         row.RecordCount.HasValue ? row.RecordCount.Value.ToString(CultureInfo.InvariantCulture) : "",
                         row.ConsumedBytes.ToString("F0", CultureInfo.InvariantCulture),
                         row.BytesPerRecord.HasValue ? row.BytesPerRecord.Value.ToString("F2", CultureInfo.InvariantCulture) : "",
@@ -497,6 +510,16 @@ namespace DataverseStoragePredictor
                 MessageBox.Show("Exported to " + dialog.FileName, "Export CSV",
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
+        }
+
+        private static string Csv(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return "";
+            if (value.IndexOf(',') >= 0 || value.IndexOf('"') >= 0 || value.IndexOf('\n') >= 0)
+            {
+                return "\"" + value.Replace("\"", "\"\"") + "\"";
+            }
+            return value;
         }
 
         private void MyPluginControl_OnCloseTool(object sender, EventArgs e)
