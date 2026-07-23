@@ -60,16 +60,20 @@ namespace DataverseStoragePredictor.Services
             }
         }
 
+        /// <summary>All snapshots at least <paramref name="minAge"/> old, newest first.</summary>
+        public List<StorageSnapshot> ListUsable(string environmentId, TimeSpan minAge)
+        {
+            return LoadAll(environmentId)
+                .Where(s => DateTime.UtcNow - s.TakenUtc >= minAge)
+                .OrderByDescending(s => s.TakenUtc)
+                .ToList();
+        }
+
         /// <summary>Most recent snapshot at least <paramref name="minAge"/> old — a same-session
         /// reload shouldn't produce meaningless near-zero-interval growth rates.</summary>
         public StorageSnapshot GetLatest(string environmentId, TimeSpan minAge)
         {
-            var all = LoadAll(environmentId);
-            for (int i = all.Count - 1; i >= 0; i--)
-            {
-                if (DateTime.UtcNow - all[i].TakenUtc >= minAge) return all[i];
-            }
-            return null;
+            return ListUsable(environmentId, minAge).FirstOrDefault();
         }
 
         public void Append(string environmentId, StorageSnapshot snapshot)
