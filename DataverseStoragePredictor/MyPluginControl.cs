@@ -1949,6 +1949,16 @@ namespace DataverseStoragePredictor
         public override void UpdateConnection(IOrganizationService newService, ConnectionDetail detail, string actionName, object parameter)
         {
             base.UpdateConnection(newService, detail, actionName, parameter);
+            if (_growthPicker != null)
+            {
+                _populatingGrowthPicker = true;
+                _usableSnapshots.Clear();
+                _growthPicker.Items.Clear();
+                _growthPicker.Items.Add("Auto (latest usable)");
+                _growthPicker.SelectedIndex = 0;
+                _growthPicker.Enabled = false;
+                _populatingGrowthPicker = false;
+            }
             if (mySettings != null && detail != null)
             {
                 mySettings.LastUsedOrganizationWebappUrl = detail.WebApplicationUrl;
