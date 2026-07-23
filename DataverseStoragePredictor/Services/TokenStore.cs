@@ -26,12 +26,20 @@ namespace DataverseStoragePredictor.Services
             _path = Path.Combine(dir, "token.bin");
         }
 
-        /// <summary>Returns a cached token that is still valid (memory, then disk), or null.</summary>
-        public string GetValidToken()
+        /// <summary>Returns a cached token that is still valid (memory, then disk) and was issued
+        /// for <paramref name="tenantId"/>, or null. The tenant check matters when the user switches
+        /// connections: a licensing token is tenant-scoped, so reusing the previous tenant's token
+        /// makes every size fetch fail with 401/403.</summary>
+        public string GetValidToken(Guid tenantId)
         {
-            if (IsValid(_token)) return _token;
+            if (IsValidFor(_token, tenantId)) return _token;
             _token = LoadFromDisk();
-            return IsValid(_token) ? _token : null;
+            return IsValidFor(_token, tenantId) ? _token : null;
+        }
+
+        private static bool IsValidFor(string token, Guid tenantId)
+        {
+            return IsValid(token) && GetTenantId(token) == tenantId;
         }
 
         public void Save(string token)
@@ -77,7 +85,29 @@ namespace DataverseStoragePredictor.Services
             return expiry.HasValue && expiry.Value > DateTime.UtcNow.AddSeconds(ExpirySkewSeconds);
         }
 
+        /// <summary>The tenant the token was issued for (its "tid" claim), or Guid.Empty.</summary>
+        public static Guid GetTenantId(string token)
+        {
+            var tid = (string)GetClaim(token, "tid");
+            Guid parsed;
+            return tid != null && Guid.TryParse(tid, out parsed) ? parsed : Guid.Empty;
+        }
+
         public static DateTime? GetExpiry(string token)
+        {
+            var exp = GetClaim(token, "exp");
+            if (exp == null) return null;
+            try
+            {
+                return new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds((long)exp);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static JToken GetClaim(string token, string name)
         {
             try
             {
@@ -85,9 +115,7 @@ namespace DataverseStoragePredictor.Services
                 var parts = token.Split('.');
                 if (parts.Length < 2) return null;
                 var payload = Encoding.UTF8.GetString(Base64UrlDecode(parts[1]));
-                var exp = JObject.Parse(payload)["exp"];
-                if (exp == null) return null;
-                return new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds((long)exp);
+                return JObject.Parse(payload)[name];
             }
             catch
             {

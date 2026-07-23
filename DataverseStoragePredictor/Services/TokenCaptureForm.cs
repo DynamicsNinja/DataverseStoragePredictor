@@ -42,15 +42,17 @@ namespace DataverseStoragePredictor.Services
 })();";
 
         private readonly string _startUrl;
+        private readonly Guid _expectedTenantId;
         private readonly WebView2 _web;
         private readonly Label _status;
         private Timer _scanTimer;
 
         public string CapturedToken { get; private set; }
 
-        public TokenCaptureForm(string environmentId)
+        public TokenCaptureForm(string environmentId, Guid expectedTenantId)
         {
             _startUrl = string.Format(EnvViewUrlFormat, environmentId);
+            _expectedTenantId = expectedTenantId;
 
             Text = "Power Platform sign-in";
             Width = 1100;
@@ -152,6 +154,9 @@ namespace DataverseStoragePredictor.Services
         private void Capture(string token)
         {
             if (CapturedToken != null) return;
+            // The MSAL-cache scan (and a stale page session) can surface a token issued for a
+            // previously used tenant; only accept one matching the connection we're loading.
+            if (_expectedTenantId != Guid.Empty && TokenStore.GetTenantId(token) != _expectedTenantId) return;
             CapturedToken = token;
             BeginInvoke((Action)(() =>
             {

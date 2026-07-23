@@ -14,7 +14,7 @@ Your support is greatly appreciated!
 
 ## Preview
 
-![Dataverse Storage Predictor](docs/img/dsp-300.png)
+![Dataverse Storage Predictor](https://raw.githubusercontent.com/DynamicsNinja/DataverseStoragePredictor/main/docs/img/dsp-300.png)
 
 ## Features
 
@@ -32,7 +32,7 @@ Estimate future storage with the growth wizard. Set expected monthly growth per 
 
 ### Snapshots
 
-Every data load is stored as a snapshot, so the tool can measure real growth between sessions instead of relying on guesses.
+Every data load is stored as a snapshot, so the tool can measure real growth between sessions instead of relying on guesses. Use the Growth since dropdown to pick which snapshot serves as the baseline for measured growth, and the capacity report states which baseline date the growth numbers are measured from.
 
 ### Capacity Entitlement
 

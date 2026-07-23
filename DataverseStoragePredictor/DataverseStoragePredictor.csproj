@@ -9,7 +9,7 @@
     <OutputType>Library</OutputType>
     <AppDesignerFolder>Properties</AppDesignerFolder>
     <RootNamespace>DataverseStoragePredictor</RootNamespace>
-    <AssemblyName>DataverseStoragePredictor</AssemblyName>
+    <AssemblyName>Fic.XTB.DataverseStoragePredictor</AssemblyName>
     <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
     <FileAlignment>512</FileAlignment>
     <NuGetPackageImportStamp>

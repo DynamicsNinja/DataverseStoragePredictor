@@ -106,6 +106,58 @@ namespace DataverseStoragePredictor.Services
         /// unavailable / the shape is unrecognized (callers degrade gracefully).</summary>
         public List<CapacityEntitlement> TryGetTenantCapacity(string accessToken, Guid tenantId)
         {
+            var result = new List<CapacityEntitlement>();
+            foreach (var category in new[] { "Database", "File", "Log" })
+            {
+                var cap = TryGetEntitlement(category, accessToken, tenantId);
+                if (cap != null) result.Add(cap);
+            }
+            if (result.Count > 0) return result;
+
+            // The per-category endpoint gave us nothing; fall back to the older alpha endpoint.
+            return TryGetTenantCapacityLegacy(accessToken, tenantId);
+        }
+
+        /// <summary>One category's entitlement from the v2.0 endpoint, or null on any failure.</summary>
+        private static CapacityEntitlement TryGetEntitlement(string category, string accessToken, Guid tenantId)
+        {
+            try
+            {
+                var url = string.Format(
+                    "https://licensing.powerplatform.microsoft.com/v2.0/tenants/{0}/entitlements/{1}",
+                    tenantId, category);
+                var request = new HttpRequestMessage(HttpMethod.Get, url);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+                var response = Http.SendAsync(request).GetAwaiter().GetResult();
+                if (!response.IsSuccessStatusCode) return null;
+                var body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+
+                // Shape: { "entitlement": { "unit": "MB", "capacity": { "entitled": { "value": … },
+                //          "consumed": { "value": … } } }, "entitlementId": "Database" }
+                var root = JToken.Parse(body);
+                var capacity = root["entitlement"] == null ? null : root["entitlement"]["capacity"];
+                if (capacity == null) return null;
+
+                var entitled = capacity["entitled"] == null ? null : AsDouble(capacity["entitled"]["value"]);
+                var consumed = capacity["consumed"] == null ? null : AsDouble(capacity["consumed"]["value"]);
+                if (entitled == null) return null;
+
+                return new CapacityEntitlement
+                {
+                    Category = (string)root["entitlementId"] ?? category,
+                    // The licensing API reports capacity in megabytes.
+                    TotalBytes = entitled.Value * 1048576d,
+                    ConsumedBytes = (consumed ?? 0d) * 1048576d
+                };
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static List<CapacityEntitlement> TryGetTenantCapacityLegacy(string accessToken, Guid tenantId)
+        {
             try
             {
                 var url = string.Format(
@@ -124,22 +176,8 @@ namespace DataverseStoragePredictor.Services
                 var result = new List<CapacityEntitlement>();
                 foreach (var item in items)
                 {
-                    var category = (string)(item["capacityType"] ?? item["type"]);
-                    var total = AsDouble(item["totalCapacity"]) ?? AsDouble(item["total"]);
-                    var consumed = AsDouble(item["consumedCapacity"]) ?? AsDouble(item["consumed"]);
-                    if (consumed == null)
-                    {
-                        var nested = item["consumed"];
-                        if (nested != null) consumed = AsDouble(nested["actual"]) ?? AsDouble(nested["total"]);
-                    }
-                    if (string.IsNullOrEmpty(category) || total == null) continue;
-                    // The licensing API reports capacity in megabytes.
-                    result.Add(new CapacityEntitlement
-                    {
-                        Category = category,
-                        TotalBytes = total.Value * 1048576d,
-                        ConsumedBytes = (consumed ?? 0d) * 1048576d
-                    });
+                    var cap = ParseEntitlement(item, null);
+                    if (cap != null) result.Add(cap);
                 }
                 return result.Count > 0 ? result : null;
             }
@@ -147,6 +185,30 @@ namespace DataverseStoragePredictor.Services
             {
                 return null;
             }
+        }
+
+        /// <summary>Reads a category / total / consumed triple out of one entitlement JSON object,
+        /// tolerating the field-name variations the licensing API has shipped over time.
+        /// <paramref name="fallbackCategory"/> is used when the payload doesn't name the category
+        /// itself (the v2.0 per-category endpoint). Returns null when no total is present.</summary>
+        private static CapacityEntitlement ParseEntitlement(JToken item, string fallbackCategory)
+        {
+            var category = (string)(item["capacityType"] ?? item["type"] ?? item["category"]) ?? fallbackCategory;
+            var total = AsDouble(item["totalCapacity"]) ?? AsDouble(item["total"]) ?? AsDouble(item["entitled"]);
+            var consumed = AsDouble(item["consumedCapacity"]) ?? AsDouble(item["consumed"]);
+            if (consumed == null)
+            {
+                var nested = item["consumed"];
+                if (nested != null) consumed = AsDouble(nested["actual"]) ?? AsDouble(nested["total"]);
+            }
+            if (string.IsNullOrEmpty(category) || total == null) return null;
+            // The licensing API reports capacity in megabytes.
+            return new CapacityEntitlement
+            {
+                Category = category,
+                TotalBytes = total.Value * 1048576d,
+                ConsumedBytes = (consumed ?? 0d) * 1048576d
+            };
         }
 
         private static double? AsDouble(JToken token)

@@ -227,11 +227,21 @@ namespace DataverseStoragePredictor
             tsbExport.Image = PngIcon("icon_export.png");
             tsbExport.Text = "Export";
             tsbExport.ToolTipText = "Export to Excel or CSV (whole list or only predicted tables)";
-            tsbClose.DisplayStyle = ToolStripItemDisplayStyle.ImageAndText;
-            tsbClose.Image = PngIcon("icon_close.png");
-            tsbClose.Text = "Close";
-            tsbClose.ToolTipText = "Close this tool";
-            tsbClose.Alignment = ToolStripItemAlignment.Right;
+            // Donation link, kept at the far right.
+            var btnCoffee = new ToolStripButton("Buy me a coffee")
+            {
+                Image = GlyphIcons.Coffee(),
+                DisplayStyle = ToolStripItemDisplayStyle.ImageAndText,
+                ToolTipText = "Enjoying the tool? Support its development with a coffee!",
+                Alignment = ToolStripItemAlignment.Right,
+                Tag = "coffee"
+            };
+            btnCoffee.Click += (s, e) =>
+            {
+                try { System.Diagnostics.Process.Start("https://buymeacoffee.com/dynamicsninja"); }
+                catch { /* no browser available */ }
+            };
+            toolStripMenu.Items.Add(btnCoffee);
 
             // Growth prediction for the selected row.
             _btnPredict = new ToolStripButton("Predict growth")
@@ -760,11 +770,22 @@ namespace DataverseStoragePredictor
             private static readonly Color PrimaryHover = Color.FromArgb(0, 103, 184);
             private static readonly Color PrimaryPressed = Color.FromArgb(0, 90, 158);
 
+            // Buy Me a Coffee brand yellow, with darker shades for hover / pressed.
+            private static readonly Color CoffeeFill = Color.FromArgb(255, 221, 0);
+            private static readonly Color CoffeeHover = Color.FromArgb(240, 206, 0);
+            private static readonly Color CoffeePressed = Color.FromArgb(222, 190, 0);
+            private static readonly Color CoffeeFore = Color.FromArgb(13, 12, 34);
+
             public ModernRenderer() : base(new ModernColors()) { RoundedEdges = false; }
 
             private static bool IsPrimary(ToolStripItem item)
             {
                 return (item.Tag as string) == "primary";
+            }
+
+            private static bool IsCoffee(ToolStripItem item)
+            {
+                return (item.Tag as string) == "coffee";
             }
 
             protected override void OnRenderButtonBackground(ToolStripItemRenderEventArgs e)
@@ -773,8 +794,9 @@ namespace DataverseStoragePredictor
                 if (button == null) { base.OnRenderButtonBackground(e); return; }
 
                 bool primary = IsPrimary(button);
+                bool coffee = IsCoffee(button);
                 bool isChecked = button.Checked;
-                if (!primary && !button.Selected && !button.Pressed && !isChecked) return;
+                if (!primary && !coffee && !button.Selected && !button.Pressed && !isChecked) return;
 
                 var g = e.Graphics;
                 var oldMode = g.SmoothingMode;
@@ -786,6 +808,10 @@ namespace DataverseStoragePredictor
                     if (primary)
                     {
                         fill = button.Pressed ? PrimaryPressed : button.Selected ? PrimaryHover : Accent;
+                    }
+                    else if (coffee)
+                    {
+                        fill = button.Pressed ? CoffeePressed : button.Selected ? CoffeeHover : CoffeeFill;
                     }
                     else
                     {
@@ -803,6 +829,7 @@ namespace DataverseStoragePredictor
             protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
             {
                 if (IsPrimary(e.Item)) e.TextColor = Color.White;
+                else if (IsCoffee(e.Item)) e.TextColor = CoffeeFore;
                 base.OnRenderItemText(e);
             }
 
@@ -810,24 +837,34 @@ namespace DataverseStoragePredictor
             {
                 if (IsPrimary(e.Item) && e.Image != null)
                 {
-                    // Repaint the glyph white (preserving alpha) so it reads on the accent fill.
-                    var toWhite = new ColorMatrix(new[]
-                    {
-                        new float[] { 0, 0, 0, 0, 0 },
-                        new float[] { 0, 0, 0, 0, 0 },
-                        new float[] { 0, 0, 0, 0, 0 },
-                        new float[] { 0, 0, 0, 1, 0 },
-                        new float[] { 1, 1, 1, 0, 1 }
-                    });
-                    using (var attributes = new ImageAttributes())
-                    {
-                        attributes.SetColorMatrix(toWhite);
-                        e.Graphics.DrawImage(e.Image, e.ImageRectangle,
-                            0, 0, e.Image.Width, e.Image.Height, GraphicsUnit.Pixel, attributes);
-                    }
+                    DrawTinted(e, Color.White);
+                    return;
+                }
+                if (IsCoffee(e.Item) && e.Image != null)
+                {
+                    DrawTinted(e, CoffeeFore);
                     return;
                 }
                 base.OnRenderItemImage(e);
+            }
+
+            /// <summary>Repaints the glyph in a flat color (preserving alpha) so it reads on a filled button.</summary>
+            private static void DrawTinted(ToolStripItemImageRenderEventArgs e, Color color)
+            {
+                var tint = new ColorMatrix(new[]
+                {
+                    new float[] { 0, 0, 0, 0, 0 },
+                    new float[] { 0, 0, 0, 0, 0 },
+                    new float[] { 0, 0, 0, 0, 0 },
+                    new float[] { 0, 0, 0, 1, 0 },
+                    new float[] { color.R / 255f, color.G / 255f, color.B / 255f, 0, 1 }
+                });
+                using (var attributes = new ImageAttributes())
+                {
+                    attributes.SetColorMatrix(tint);
+                    e.Graphics.DrawImage(e.Image, e.ImageRectangle,
+                        0, 0, e.Image.Width, e.Image.Height, GraphicsUnit.Pixel, attributes);
+                }
             }
 
             private static GraphicsPath RoundedRect(Rectangle rect, int radius)
@@ -907,6 +944,21 @@ namespace DataverseStoragePredictor
                         g.FillEllipse(fill, 4.5f, 11.2f, 9f, 3.4f);
                     }
                     Cylinder(g, pen);
+                });
+            }
+
+            /// <summary>Coffee cup with steam (donation link).</summary>
+            public static Image Coffee()
+            {
+                return Make((g, pen) =>
+                {
+                    g.DrawLine(pen, 4f, 7.5f, 12f, 7.5f);
+                    g.DrawLine(pen, 4f, 7.5f, 4.5f, 12.5f);
+                    g.DrawLine(pen, 12f, 7.5f, 11.5f, 12.5f);
+                    g.DrawArc(pen, 4.5f, 10.5f, 7f, 4f, 0f, 180f);
+                    g.DrawArc(pen, 11.5f, 8f, 3.5f, 3.5f, -80f, 160f);
+                    g.DrawLine(pen, 6.5f, 3f, 6.5f, 5f);
+                    g.DrawLine(pen, 9.5f, 3f, 9.5f, 5f);
                 });
             }
 
@@ -1038,11 +1090,6 @@ namespace DataverseStoragePredictor
             }
         }
 
-        private void tsbClose_Click(object sender, EventArgs e)
-        {
-            CloseTool();
-        }
-
         private void tsbLoad_Click(object sender, EventArgs e)
         {
             ExecuteMethod(LoadData);
@@ -1063,10 +1110,10 @@ namespace DataverseStoragePredictor
             var tenantId = detail.TenantId;
             var environmentId = detail.EnvironmentId;
 
-            var token = _tokenStore.GetValidToken();
+            var token = _tokenStore.GetValidToken(tenantId);
             if (string.IsNullOrEmpty(token))
             {
-                using (var capture = new TokenCaptureForm(environmentId))
+                using (var capture = new TokenCaptureForm(environmentId, tenantId))
                 {
                     capture.ShowDialog(this);
                     token = capture.CapturedToken;
