@@ -66,6 +66,7 @@ namespace DataverseStoragePredictor
         private readonly SnapshotStore _snapshotStore = new SnapshotStore();
         private string _environmentId;
         private bool _growthApplied;
+        private DateTime? _baselineUtc;
         private int _hoverRow = -1;
         private ToolTip _tip;
         private Timer _tipTimer;
@@ -1282,7 +1283,19 @@ namespace DataverseStoragePredictor
                 if (!_growthApplied)
                 {
                     _growthApplied = true;
-                    ApplyGrowthFromSnapshots();
+                    try
+                    {
+                        if (!string.IsNullOrEmpty(_environmentId) && _rows.Count > 0)
+                        {
+                            ApplyMeasuredGrowth(_snapshotStore.GetLatest(_environmentId, TimeSpan.FromHours(6)));
+                            SaveSnapshot();
+                            // PopulateGrowthPicker();  // enabled in Task 3
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        LogWarning("Snapshot compare/save failed: " + ex.Message);
+                    }
                 }
                 UpdateTotals();
                 if (_authFailed)
@@ -1318,52 +1331,56 @@ namespace DataverseStoragePredictor
             }
         }
 
-        /// <summary>Compares this load with the previous stored snapshot to fill the measured
-        /// "Growth / month" values, then stores the current load as the newest snapshot.</summary>
-        private void ApplyGrowthFromSnapshots()
+        /// <summary>Recomputes the measured "Growth / month" values for every row against the
+        /// given baseline snapshot. A null or too-recent baseline clears the values.</summary>
+        private void ApplyMeasuredGrowth(StorageSnapshot baseline)
         {
-            if (string.IsNullOrEmpty(_environmentId) || _rows.Count == 0) return;
-            try
+            _baselineUtc = null;
+            var prevByKey = new Dictionary<string, TableSnapshotRow>(StringComparer.OrdinalIgnoreCase);
+            double days = 0;
+            if (baseline != null && baseline.Rows != null)
             {
-                var previous = _snapshotStore.GetLatest(_environmentId, TimeSpan.FromHours(6));
-                if (previous != null && previous.Rows != null)
+                days = (DateTime.UtcNow - baseline.TakenUtc).TotalDays;
+                if (days > 0.2)
                 {
-                    var days = (DateTime.UtcNow - previous.TakenUtc).TotalDays;
-                    if (days > 0.2)
-                    {
-                        var prevByKey = new Dictionary<string, TableSnapshotRow>(StringComparer.OrdinalIgnoreCase);
-                        foreach (var prev in previous.Rows) prevByKey[prev.Key] = prev;
-
-                        const double DaysPerMonth = 30.4375;
-                        foreach (var row in _rows)
-                        {
-                            TableSnapshotRow prev;
-                            if (!prevByKey.TryGetValue(RowKey(row), out prev)) continue;
-                            row.MonthlyGrowthBytes = (row.ConsumedBytes - prev.Bytes) / days * DaysPerMonth;
-                            if (row.RecordCount.HasValue && prev.Records.HasValue)
-                            {
-                                row.MonthlyGrowthRecords = (row.RecordCount.Value - prev.Records.Value) / days * DaysPerMonth;
-                            }
-                            UpdateGridCells(row);
-                        }
-                    }
+                    foreach (var prev in baseline.Rows) prevByKey[prev.Key] = prev;
+                    _baselineUtc = baseline.TakenUtc;
                 }
+            }
 
-                _snapshotStore.Append(_environmentId, new StorageSnapshot
-                {
-                    TakenUtc = DateTime.UtcNow,
-                    Rows = _rows.Select(r => new TableSnapshotRow
-                    {
-                        Key = RowKey(r),
-                        Records = r.RecordCount,
-                        Bytes = r.ConsumedBytes
-                    }).ToList()
-                });
-            }
-            catch (Exception ex)
+            const double DaysPerMonth = 30.4375;
+            foreach (var row in _rows)
             {
-                LogWarning("Snapshot compare/save failed: " + ex.Message);
+                TableSnapshotRow prev;
+                if (prevByKey.TryGetValue(RowKey(row), out prev))
+                {
+                    row.MonthlyGrowthBytes = (row.ConsumedBytes - prev.Bytes) / days * DaysPerMonth;
+                    row.MonthlyGrowthRecords = row.RecordCount.HasValue && prev.Records.HasValue
+                        ? (row.RecordCount.Value - prev.Records.Value) / days * DaysPerMonth
+                        : (double?)null;
+                }
+                else
+                {
+                    row.MonthlyGrowthBytes = null;
+                    row.MonthlyGrowthRecords = null;
+                }
+                UpdateGridCells(row);
             }
+        }
+
+        /// <summary>Stores the current load as the newest snapshot for this environment.</summary>
+        private void SaveSnapshot()
+        {
+            _snapshotStore.Append(_environmentId, new StorageSnapshot
+            {
+                TakenUtc = DateTime.UtcNow,
+                Rows = _rows.Select(r => new TableSnapshotRow
+                {
+                    Key = RowKey(r),
+                    Records = r.RecordCount,
+                    Bytes = r.ConsumedBytes
+                }).ToList()
+            });
         }
 
         /// <summary>Tints the table cell and attaches cleanup guidance when a well-known
