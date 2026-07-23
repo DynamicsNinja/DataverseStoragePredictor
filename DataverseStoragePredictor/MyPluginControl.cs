@@ -479,7 +479,8 @@ namespace DataverseStoragePredictor
                 CleanupCandidates = cleanup,
                 CompanyName = company,
                 Author = author,
-                LogoDataUri = logoUri
+                LogoDataUri = logoUri,
+                GrowthBaselineUtc = _baselineUtc
             };
 
             using (var dialog = new SaveFileDialog

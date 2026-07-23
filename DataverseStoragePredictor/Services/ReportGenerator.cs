@@ -14,6 +14,7 @@ namespace DataverseStoragePredictor.Services
         public List<TableStorageRow> FileRows { get; set; }
         public List<TableStorageRow> LogRows { get; set; }
         public List<CapacityEntitlement> Capacity { get; set; }
+        public DateTime? GrowthBaselineUtc { get; set; }
         public List<KeyValuePair<TableStorageRow, string>> CleanupCandidates { get; set; }
 
         // Header branding (all optional).
@@ -191,7 +192,14 @@ namespace DataverseStoragePredictor.Services
 
             double current = rows.Sum(r => r.ConsumedBytes);
             sb.Append("<h2>Database outlook (measured growth)</h2>");
-            sb.Append("<p>Measured growth from stored snapshots: <strong>+")
+            sb.Append("<p>Measured growth from stored snapshots");
+            if (data.GrowthBaselineUtc.HasValue)
+            {
+                sb.Append(" (baseline ")
+                  .Append(H(data.GrowthBaselineUtc.Value.ToLocalTime().ToString("g")))
+                  .Append(")");
+            }
+            sb.Append(": <strong>+")
               .Append(StorageMath.FormatSize(monthlyGrowth)).Append(" / month</strong>.</p>");
             sb.Append("<table><tr><th>Horizon</th><th class=\"num\">Projected database size</th><th class=\"num\">Increase</th></tr>");
             foreach (var months in new[] { 12, 36, 60 })
