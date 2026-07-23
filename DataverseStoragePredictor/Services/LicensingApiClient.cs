@@ -16,6 +16,14 @@ namespace DataverseStoragePredictor.Services
         public double ConsumedBytes { get; set; }
     }
 
+    /// <summary>Tenant-level capacity entitlement for one storage category (Database / File / Log).</summary>
+    public class CapacityEntitlement
+    {
+        public string Category { get; set; }
+        public double TotalBytes { get; set; }
+        public double ConsumedBytes { get; set; }
+    }
+
     public class LicensingApiClient
     {
         private const int WaveSize = 4;
@@ -37,16 +45,23 @@ namespace DataverseStoragePredictor.Services
             return all;
         }
 
-        /// <summary>Fetches size pages, invoking <paramref name="onPage"/> with each page's new rows
-        /// (ordered largest-consumed first) so the UI can populate progressively.</summary>
         public void GetDatabaseResources(string accessToken, Guid tenantId, string environmentId,
+            Action<List<LicensingResource>> onPage)
+        {
+            GetResources("Database", accessToken, tenantId, environmentId, onPage);
+        }
+
+        /// <summary>Fetches size pages for one capacity category (Database / File / Log), invoking
+        /// <paramref name="onPage"/> with each page's new rows (ordered largest-consumed first)
+        /// so the UI can populate progressively.</summary>
+        public void GetResources(string category, string accessToken, Guid tenantId, string environmentId,
             Action<List<LicensingResource>> onPage)
         {
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             int total = 0;
 
             // First page (sequential) tells us the server's page size, which becomes the stride.
-            var firstPage = FetchPage(accessToken, tenantId, environmentId, 0);
+            var firstPage = FetchPage(category, accessToken, tenantId, environmentId, 0);
             total += Emit(firstPage, seen, onPage);
             var pageSize = firstPage.Count;
             if (pageSize == 0) return;
@@ -60,7 +75,7 @@ namespace DataverseStoragePredictor.Services
                 var pages = new ConcurrentDictionary<int, List<LicensingResource>>();
                 Parallel.ForEach(skips, new ParallelOptions { MaxDegreeOfParallelism = WaveSize }, skip =>
                 {
-                    pages[skip] = FetchPage(accessToken, tenantId, environmentId, skip);
+                    pages[skip] = FetchPage(category, accessToken, tenantId, environmentId, skip);
                 });
 
                 int waveAdded = 0;
@@ -87,11 +102,65 @@ namespace DataverseStoragePredictor.Services
             return fresh.Count;
         }
 
-        private static List<LicensingResource> FetchPage(string accessToken, Guid tenantId, string environmentId, int skip)
+        /// <summary>Tenant capacity entitlements per category, or null when the endpoint is
+        /// unavailable / the shape is unrecognized (callers degrade gracefully).</summary>
+        public List<CapacityEntitlement> TryGetTenantCapacity(string accessToken, Guid tenantId)
+        {
+            try
+            {
+                var url = string.Format(
+                    "https://licensing.powerplatform.microsoft.com/v0.1-alpha/tenants/{0}/TenantCapacity",
+                    tenantId);
+                var request = new HttpRequestMessage(HttpMethod.Get, url);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+                var response = Http.SendAsync(request).GetAwaiter().GetResult();
+                if (!response.IsSuccessStatusCode) return null;
+                var body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+
+                var root = JToken.Parse(body);
+                var items = root["capacities"] as JArray ?? root["value"] as JArray ?? root as JArray;
+                if (items == null) return null;
+
+                var result = new List<CapacityEntitlement>();
+                foreach (var item in items)
+                {
+                    var category = (string)(item["capacityType"] ?? item["type"]);
+                    var total = AsDouble(item["totalCapacity"]) ?? AsDouble(item["total"]);
+                    var consumed = AsDouble(item["consumedCapacity"]) ?? AsDouble(item["consumed"]);
+                    if (consumed == null)
+                    {
+                        var nested = item["consumed"];
+                        if (nested != null) consumed = AsDouble(nested["actual"]) ?? AsDouble(nested["total"]);
+                    }
+                    if (string.IsNullOrEmpty(category) || total == null) continue;
+                    // The licensing API reports capacity in megabytes.
+                    result.Add(new CapacityEntitlement
+                    {
+                        Category = category,
+                        TotalBytes = total.Value * 1048576d,
+                        ConsumedBytes = (consumed ?? 0d) * 1048576d
+                    });
+                }
+                return result.Count > 0 ? result : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static double? AsDouble(JToken token)
+        {
+            if (token == null || token.Type == JTokenType.Null || token.Type == JTokenType.Object) return null;
+            try { return (double)token; }
+            catch { return null; }
+        }
+
+        private static List<LicensingResource> FetchPage(string category, string accessToken, Guid tenantId, string environmentId, int skip)
         {
             var url = string.Format(
-                "https://licensing.powerplatform.microsoft.com/v2.0/tenants/{0}/entitlements/Database/environments/{1}/resources?skip={2}&filter=contains(resourceId,%27%27)&orderby=consumed%20desc",
-                tenantId, environmentId, skip);
+                "https://licensing.powerplatform.microsoft.com/v2.0/tenants/{0}/entitlements/{1}/environments/{2}/resources?skip={3}&filter=contains(resourceId,%27%27)&orderby=consumed%20desc",
+                tenantId, category, environmentId, skip);
 
             for (int attempt = 0; ; attempt++)
             {

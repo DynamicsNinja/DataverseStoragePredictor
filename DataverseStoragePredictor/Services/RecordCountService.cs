@@ -15,12 +15,18 @@ namespace DataverseStoragePredictor.Services
     public class EntityIndex
     {
         public HashSet<string> ValidNames { get; set; }
+
+        /// <summary>Subset of <see cref="ValidNames"/> that RetrieveTotalRecordCount can handle
+        /// (excludes virtual/elastic tables and logical entities, which fault the request).</summary>
+        public HashSet<string> CountableNames { get; set; }
+
         public Dictionary<string, bool> IsCustomByLogical { get; set; }
         public Dictionary<string, string> DisplayByLogical { get; set; }
 
         public EntityIndex()
         {
             ValidNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            CountableNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             IsCustomByLogical = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
             DisplayByLogical = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         }
@@ -36,7 +42,7 @@ namespace DataverseStoragePredictor.Services
 
     public class RecordCountService
     {
-        private const int SnapshotBatchSize = 250;
+        private const int SnapshotBatchSize = 100;
         private const int MaxParallelism = 8;
 
         /// <summary>
@@ -47,7 +53,8 @@ namespace DataverseStoragePredictor.Services
         {
             var query = new EntityQueryExpression
             {
-                Properties = new MetadataPropertiesExpression("LogicalName", "IsCustomEntity", "DisplayName")
+                Properties = new MetadataPropertiesExpression(
+                    "LogicalName", "IsCustomEntity", "DisplayName", "DataProviderId", "IsLogicalEntity")
             };
             var response = (RetrieveMetadataChangesResponse)service.Execute(
                 new RetrieveMetadataChangesRequest { Query = query });
@@ -56,6 +63,12 @@ namespace DataverseStoragePredictor.Services
             foreach (var m in response.EntityMetadata)
             {
                 index.ValidNames.Add(m.LogicalName);
+
+                // Virtual/elastic tables (external data provider) and logical entities fault
+                // RetrieveTotalRecordCount — keep them out of the count batches entirely.
+                var countable = m.DataProviderId == null && m.IsLogicalEntity != true;
+                if (countable) index.CountableNames.Add(m.LogicalName);
+
                 index.IsCustomByLogical[m.LogicalName] = m.IsCustomEntity.GetValueOrDefault();
 
                 var label = m.DisplayName != null && m.DisplayName.UserLocalizedLabel != null
@@ -114,9 +127,7 @@ namespace DataverseStoragePredictor.Services
 
             Parallel.ForEach(batches, new ParallelOptions { MaxDegreeOfParallelism = MaxParallelism }, batch =>
             {
-                var result = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-                CountBatch(service, batch, result);
-                if (result.Count > 0 && onBatch != null) onBatch(result);
+                CountBatch(service, batch, 0, batch.Length, onBatch);
             });
         }
 
@@ -183,30 +194,31 @@ namespace DataverseStoragePredictor.Services
             });
         }
 
-        private static void CountBatch(IOrganizationService service, string[] batch, IDictionary<string, long> result)
+        /// <summary>
+        /// Counts a slice of <paramref name="names"/>. When a bad name faults the request, the slice
+        /// is split in half and each half retried, so isolating it costs O(log n) requests instead of
+        /// probing every name one by one — and each successful slice is emitted immediately.
+        /// </summary>
+        private static void CountBatch(IOrganizationService service, string[] names, int offset, int length,
+            Action<Dictionary<string, long>> onBatch)
         {
+            if (length <= 0) return;
             try
             {
+                var slice = new string[length];
+                Array.Copy(names, offset, slice, 0, length);
                 var response = (RetrieveTotalRecordCountResponse)service.Execute(
-                    new RetrieveTotalRecordCountRequest { EntityNames = batch });
+                    new RetrieveTotalRecordCountRequest { EntityNames = slice });
+                var result = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
                 Absorb(response, result);
+                if (result.Count > 0 && onBatch != null) onBatch(result);
             }
             catch
             {
-                // A name faulted the batch; probe each individually so the rest survive.
-                foreach (var name in batch)
-                {
-                    try
-                    {
-                        var response = (RetrieveTotalRecordCountResponse)service.Execute(
-                            new RetrieveTotalRecordCountRequest { EntityNames = new[] { name } });
-                        Absorb(response, result);
-                    }
-                    catch
-                    {
-                        // Skip this one.
-                    }
-                }
+                if (length == 1) return; // this name can't be counted; skip it
+                int half = length / 2;
+                CountBatch(service, names, offset, half, onBatch);
+                CountBatch(service, names, offset + half, length - half, onBatch);
             }
         }
 

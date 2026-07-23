@@ -15,5 +15,10 @@ namespace DataverseStoragePredictor
     public class Settings
     {
         public string LastUsedOrganizationWebappUrl { get; set; }
+
+        // Capacity report header branding.
+        public string ReportCompanyName { get; set; }
+        public string ReportAuthor { get; set; }
+        public string ReportLogoPath { get; set; }
     }
 }

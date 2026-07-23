@@ -117,6 +117,7 @@
     </Reference>
     <Reference Include="System.ComponentModel.DataAnnotations" />
     <Reference Include="System.Core" />
+    <Reference Include="System.IO.Compression" />
     <Reference Include="System.Diagnostics.DiagnosticSource, Version=9.0.0.7, Culture=neutral, PublicKeyToken=cc7b13ffcd2ddd51, processorArchitecture=MSIL">
       <HintPath>..\packages\System.Diagnostics.DiagnosticSource.9.0.7\lib\net462\System.Diagnostics.DiagnosticSource.dll</HintPath>
     </Reference>
@@ -239,15 +240,36 @@
     </Reference>
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="ExportOptionsForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="Models\StorageMath.cs" />
+    <Compile Include="Services\ExcelExporter.cs" />
     <Compile Include="Models\TableStorageRow.cs" />
     <Compile Include="Services\LicensingApiClient.cs" />
     <Compile Include="Services\RecordCountService.cs" />
+    <Compile Include="Services\ReportGenerator.cs" />
     <Compile Include="Services\TokenCaptureForm.cs">
       <SubType>Form</SubType>
     </Compile>
+    <Compile Include="Services\SnapshotStore.cs" />
     <Compile Include="Services\TokenStore.cs" />
-    <Compile Include="MyPlugin.cs" />
+    <Compile Include="TopTablesForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="GrowthPredictionForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="GrowthWizardForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="PdfExportForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="PluginDescription.cs" />
+    <Compile Include="ReportOptionsForm.cs">
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="MyPluginControl.cs">
       <SubType>UserControl</SubType>
     </Compile>

@@ -13,6 +13,12 @@ namespace DataverseStoragePredictor.Models
         /// <summary>True = custom entity, false = out-of-box, null = unknown (not resolved to an entity).</summary>
         public bool? IsCustom { get; set; }
 
+        /// <summary>Measured storage growth per month, from comparing stored snapshots (null = no history yet).</summary>
+        public double? MonthlyGrowthBytes { get; set; }
+
+        /// <summary>Measured record growth per month, from comparing stored snapshots.</summary>
+        public double? MonthlyGrowthRecords { get; set; }
+
         /// <summary>Friendly label for the grid: "Display Name (logicalname)", falling back to logical or physical name.</summary>
         public string Label
         {

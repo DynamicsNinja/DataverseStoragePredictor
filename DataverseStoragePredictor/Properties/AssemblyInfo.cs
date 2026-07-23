@@ -8,9 +8,9 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyTitle("DataverseStoragePredictor")]
 [assembly: AssemblyDescription("")]
 [assembly: AssemblyConfiguration("")]
-[assembly: AssemblyCompany("Span d.d.")]
+[assembly: AssemblyCompany("Ivan Ficko")]
 [assembly: AssemblyProduct("DataverseStoragePredictor")]
-[assembly: AssemblyCopyright("Copyright © Span d.d. 2026")]
+[assembly: AssemblyCopyright("Copyright © Ivan Ficko d.d. 2026")]
 [assembly: AssemblyTrademark("")]
 [assembly: AssemblyCulture("")]
 
