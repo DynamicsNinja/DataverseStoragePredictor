@@ -52,6 +52,9 @@ namespace DataverseStoragePredictor
         private ToolStripButton _btnPredict;
         private ToolStripButton _btnTop;
         private ToolStripComboBox _categoryPicker;
+        private ToolStripComboBox _growthPicker;
+        private List<StorageSnapshot> _usableSnapshots = new List<StorageSnapshot>();
+        private bool _populatingGrowthPicker;
         private bool _suppressToggle;
 
         private enum StorageCategory { Database, File, Log }
@@ -259,6 +262,19 @@ namespace DataverseStoragePredictor
                 UpdatePredictButton();
             };
 
+            // Baseline snapshot for measured growth.
+            _growthPicker = new ToolStripComboBox("tscGrowthSince")
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                AutoSize = false,
+                Width = 150,
+                Enabled = false,
+                ToolTipText = "Baseline snapshot used to measure growth. Only recorded snapshot dates are offered."
+            };
+            _growthPicker.Items.Add("Auto (latest usable)");
+            _growthPicker.SelectedIndex = 0;
+            _growthPicker.SelectedIndexChanged += (s, e) => OnGrowthBaselineChanged();
+
             _btnTop = new ToolStripButton("Top 10")
             {
                 Image = GlyphIcons.BarChart(),
@@ -278,6 +294,8 @@ namespace DataverseStoragePredictor
             var afterPredict = toolStripMenu.Items.IndexOf(_btnPredict) + 1;
             toolStripMenu.Items.Insert(afterPredict, btnReport);
             toolStripMenu.Items.Insert(afterPredict, _btnTop);
+            toolStripMenu.Items.Insert(afterPredict, _growthPicker);
+            toolStripMenu.Items.Insert(afterPredict, new ToolStripLabel("Growth since:"));
             toolStripMenu.Items.Insert(afterPredict, _categoryPicker);
 
             // Search / filter box
@@ -1094,6 +1112,13 @@ namespace DataverseStoragePredictor
             _countedTotal = 0;
             _environmentId = environmentId;
             _growthApplied = false;
+            if (_growthPicker != null)
+            {
+                _populatingGrowthPicker = true;
+                _growthPicker.SelectedIndex = 0;
+                _growthPicker.Enabled = false;
+                _populatingGrowthPicker = false;
+            }
             _capacity = null;
             lock (_resourceLock)
             {
@@ -1289,7 +1314,7 @@ namespace DataverseStoragePredictor
                         {
                             ApplyMeasuredGrowth(_snapshotStore.GetLatest(_environmentId, TimeSpan.FromHours(6)));
                             SaveSnapshot();
-                            // PopulateGrowthPicker();  // enabled in Task 3
+                            PopulateGrowthPicker();
                         }
                     }
                     catch (Exception ex)
@@ -1381,6 +1406,46 @@ namespace DataverseStoragePredictor
                     Bytes = r.ConsumedBytes
                 }).ToList()
             });
+        }
+
+        /// <summary>Fills the "Growth since:" dropdown with usable snapshot dates
+        /// (at least 6 hours old, newest first) and resets it to Auto.</summary>
+        private void PopulateGrowthPicker()
+        {
+            _populatingGrowthPicker = true;
+            try
+            {
+                _usableSnapshots = _snapshotStore.ListUsable(_environmentId, TimeSpan.FromHours(6));
+                _growthPicker.Items.Clear();
+                _growthPicker.Items.Add("Auto (latest usable)");
+                foreach (var snap in _usableSnapshots)
+                {
+                    _growthPicker.Items.Add(snap.TakenUtc.ToLocalTime().ToString("g"));
+                }
+                _growthPicker.SelectedIndex = 0;
+                _growthPicker.Enabled = _usableSnapshots.Count > 0;
+            }
+            finally
+            {
+                _populatingGrowthPicker = false;
+            }
+        }
+
+        private void OnGrowthBaselineChanged()
+        {
+            if (_populatingGrowthPicker || !_growthApplied) return;
+            var idx = _growthPicker.SelectedIndex;
+            var baseline = idx <= 0
+                ? _snapshotStore.GetLatest(_environmentId, TimeSpan.FromHours(6))
+                : (idx - 1 < _usableSnapshots.Count ? _usableSnapshots[idx - 1] : null);
+            try
+            {
+                ApplyMeasuredGrowth(baseline);
+            }
+            catch (Exception ex)
+            {
+                LogWarning("Growth recompute failed: " + ex.Message);
+            }
         }
 
         /// <summary>Tints the table cell and attaches cleanup guidance when a well-known
