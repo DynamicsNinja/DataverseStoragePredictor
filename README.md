@@ -14,7 +14,7 @@ Your support is greatly appreciated!
 
 ## Preview
 
-![Dataverse Storage Predictor](https://raw.githubusercontent.com/DynamicsNinja/DataverseStoragePredictor/main/docs/img/dsp-300.png)
+![Dataverse Storage Predictor](https://raw.githubusercontent.com/DynamicsNinja/DataverseStoragePredictor/main/docs/img/dsp.gif)
 
 ## Features
 
