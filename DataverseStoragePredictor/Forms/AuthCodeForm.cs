@@ -4,7 +4,7 @@ using System;
 using System.IO;
 using System.Windows.Forms;
 
-namespace DataverseStoragePredictor
+namespace DataverseStoragePredictor.Forms
 {
     /// <summary>
     /// Hosts the Entra ID authorize page in WebView2 and captures the

@@ -5,7 +5,7 @@ using System.Drawing;
 using System.IO;
 using System.Windows.Forms;
 
-namespace DataverseStoragePredictor
+namespace DataverseStoragePredictor.Forms
 {
     /// <summary>Renders an HTML file to PDF with the WebView2 (Edge) print engine.
     /// Shown modally; closes with OK on success, Abort (with <see cref="Error"/>) on failure.</summary>

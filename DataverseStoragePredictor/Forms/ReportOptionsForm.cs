@@ -3,7 +3,7 @@ using System.Drawing;
 using System.IO;
 using System.Windows.Forms;
 
-namespace DataverseStoragePredictor
+namespace DataverseStoragePredictor.Forms
 {
     /// <summary>Report branding options: company name, author line and logo. Values persist
     /// in the tool settings, so they only need entering once.</summary>

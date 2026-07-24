@@ -6,7 +6,7 @@ using System.Globalization;
 using System.Linq;
 using System.Windows.Forms;
 
-namespace DataverseStoragePredictor
+namespace DataverseStoragePredictor.Forms
 {
     public class GrowthWizardResult
     {

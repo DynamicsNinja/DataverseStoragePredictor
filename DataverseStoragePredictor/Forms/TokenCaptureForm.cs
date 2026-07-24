@@ -1,3 +1,4 @@
+using DataverseStoragePredictor.Services;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 using System;
@@ -5,7 +6,7 @@ using System.IO;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
-namespace DataverseStoragePredictor.Services
+namespace DataverseStoragePredictor.Forms
 {
     /// <summary>
     /// Hosts a WebView2 pointed at the per-environment Dataverse consumption page. The only app the

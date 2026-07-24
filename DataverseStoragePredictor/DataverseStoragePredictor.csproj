@@ -240,7 +240,7 @@
     </Reference>
   </ItemGroup>
   <ItemGroup>
-    <Compile Include="ExportOptionsForm.cs">
+    <Compile Include="Forms\ExportOptionsForm.cs">
       <SubType>Form</SubType>
     </Compile>
     <Compile Include="Models\StorageMath.cs" />
@@ -249,25 +249,25 @@
     <Compile Include="Services\LicensingApiClient.cs" />
     <Compile Include="Services\RecordCountService.cs" />
     <Compile Include="Services\ReportGenerator.cs" />
-    <Compile Include="Services\TokenCaptureForm.cs">
+    <Compile Include="Forms\TokenCaptureForm.cs">
       <SubType>Form</SubType>
     </Compile>
     <Compile Include="Services\SnapshotStore.cs" />
     <Compile Include="Services\TokenStore.cs" />
-    <Compile Include="TopTablesForm.cs">
+    <Compile Include="Forms\TopTablesForm.cs">
       <SubType>Form</SubType>
     </Compile>
-    <Compile Include="GrowthPredictionForm.cs">
+    <Compile Include="Forms\GrowthPredictionForm.cs">
       <SubType>Form</SubType>
     </Compile>
-    <Compile Include="GrowthWizardForm.cs">
+    <Compile Include="Forms\GrowthWizardForm.cs">
       <SubType>Form</SubType>
     </Compile>
-    <Compile Include="PdfExportForm.cs">
+    <Compile Include="Forms\PdfExportForm.cs">
       <SubType>Form</SubType>
     </Compile>
     <Compile Include="PluginDescription.cs" />
-    <Compile Include="ReportOptionsForm.cs">
+    <Compile Include="Forms\ReportOptionsForm.cs">
       <SubType>Form</SubType>
     </Compile>
     <Compile Include="MyPluginControl.cs">

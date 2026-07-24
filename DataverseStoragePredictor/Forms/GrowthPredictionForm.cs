@@ -4,7 +4,7 @@ using System.Drawing;
 using System.Globalization;
 using System.Windows.Forms;
 
-namespace DataverseStoragePredictor
+namespace DataverseStoragePredictor.Forms
 {
     /// <summary>
     /// Modal dialog for a selected table: enter the expected monthly growth (as a record count

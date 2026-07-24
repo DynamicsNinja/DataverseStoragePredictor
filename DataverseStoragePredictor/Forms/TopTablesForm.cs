@@ -5,7 +5,7 @@ using System.Drawing;
 using System.Linq;
 using System.Windows.Forms;
 
-namespace DataverseStoragePredictor
+namespace DataverseStoragePredictor.Forms
 {
     /// <summary>Modal "where is my storage going" panel: the top 10 tables of the active
     /// capacity category by consumed size, each with its share of the category total.</summary>
